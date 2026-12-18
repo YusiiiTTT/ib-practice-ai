@@ -438,6 +438,20 @@ def render_exam(exam, config):
         use_container_width=True
     )
 
+    timing_logs = st.session_state.get("exam_timing_logs", [])
+    timings = exam.get("timings", [])
+
+    with st.expander("Generation timing", expanded=False):
+        st.caption(
+            f"Model: {exam.get('model')} | "
+            f"Total: {exam.get('total_s', '?')}s | "
+            f"Verified: {exam.get('verified')}"
+        )
+        if timings:
+            st.dataframe(timings, use_container_width=True)
+        if timing_logs:
+            st.code("\n".join(timing_logs), language="text")
+
 
 # ==================================================
 # 6. HEADER
@@ -818,6 +832,7 @@ if "exam_review" in st.session_state:
             del st.session_state["exam_review"]
 
             st.session_state.pop("exam_result", None)
+            st.session_state.pop("exam_timing_logs", None)
 
             st.session_state["exam_confirmed"] = False
 
@@ -871,6 +886,7 @@ if st.session_state.get("exam_confirmed", False):
             0.0,
             text="Starting..."
         )
+        timing_logs = []
 
         def show_progress(fraction, message):
 
@@ -884,12 +900,15 @@ if st.session_state.get("exam_confirmed", False):
             st.session_state["exam_result"] = generate_exam(
                 st.session_state["exam_review"],
                 on_progress=show_progress,
-                verify=verify_answers
+                verify=verify_answers,
+                on_log=timing_logs.append,
             )
+            st.session_state["exam_timing_logs"] = timing_logs
 
         except ExamGenerationError as error:
 
             st.session_state.pop("exam_result", None)
+            st.session_state.pop("exam_timing_logs", None)
 
             st.error(str(error))
 
