@@ -1,5 +1,10 @@
-
 import streamlit as st
+
+from generator import (
+    ExamGenerationError,
+    exam_to_markdown,
+    generate_exam,
+)
 
 
 # ==================================================
@@ -354,6 +359,61 @@ def build_exam_config(
 
         "additional_requirements": additional_requirements
     }
+
+
+def render_exam(exam, config):
+
+    st.header("Your practice examination")
+
+    for paper in exam["papers"]:
+
+        heading = paper["name"]
+
+        if paper["title"]:
+            heading += f" — {paper['title']}"
+
+        st.subheader(heading)
+
+        total_marks = sum(
+            q["marks"] or 0 for q in paper["questions"]
+        )
+
+        details = []
+
+        if paper["minutes"]:
+            details.append(f"{paper['minutes']} minutes")
+
+        if total_marks:
+            details.append(f"{total_marks} marks")
+
+        if details:
+            st.caption(" · ".join(details))
+
+        for number, question in enumerate(
+            paper["questions"], start=1
+        ):
+
+            with st.container(border=True):
+
+                marks = (
+                    f" [{question['marks']} marks]"
+                    if question["marks"] else ""
+                )
+
+                st.markdown(f"**Question {number}**{marks}")
+
+                st.markdown(question["question"])
+
+                with st.expander("Show markscheme"):
+                    st.markdown(question["markscheme"])
+
+    st.download_button(
+        "Download exam and markscheme",
+        data=exam_to_markdown(exam, config),
+        file_name="ib_practice_exam.md",
+        mime="text/markdown",
+        use_container_width=True
+    )
 
 
 # ==================================================
@@ -734,6 +794,8 @@ if "exam_review" in st.session_state:
 
             del st.session_state["exam_review"]
 
+            st.session_state.pop("exam_result", None)
+
             st.session_state["exam_confirmed"] = False
 
             st.rerun()
@@ -759,14 +821,45 @@ if st.session_state.get("exam_confirmed", False):
         "Your examination configuration is confirmed!"
     )
 
-    st.info(
-        "Your settings are ready. The next development "
-        "stage will connect the AI to generate the "
-        "actual examination questions and markscheme."
-    )
-
     with st.expander("View configuration data"):
 
         st.json(
             st.session_state["exam_review"]
         )
+
+    if st.button(
+        "Generate examination",
+        type="primary",
+        use_container_width=True
+    ):
+
+        with st.spinner(
+            "The AI is writing your examination. "
+            "This can take up to a minute..."
+        ):
+
+            try:
+
+                st.session_state["exam_result"] = generate_exam(
+                    st.session_state["exam_review"]
+                )
+
+            except ExamGenerationError as error:
+
+                st.session_state.pop("exam_result", None)
+
+                st.error(str(error))
+
+
+# ==================================================
+# 15. GENERATED EXAMINATION
+# ==================================================
+
+if "exam_result" in st.session_state:
+
+    st.divider()
+
+    render_exam(
+        st.session_state["exam_result"],
+        st.session_state["exam_review"]
+    )
