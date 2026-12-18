@@ -1,3 +1,4 @@
+```python
 """
 generator.py
 
@@ -8,6 +9,7 @@ The flow is:
     config (from the app)  ->  build_prompt()  ->  Gemini API
     ->  plain text answer  ->  parse_exam()  ->  papers / questions
     ->  (optional) a second AI pass that re-solves and corrects them
+    ->  (optional) diagram generation for === DIAGRAM: ... === markers
 """
 
 import json
@@ -26,12 +28,18 @@ API_URL = (
     "https://generativelanguage.googleapis.com/v1beta/"
     "models/{model}:streamGenerateContent?alt=sse"
 )
+IMAGE_API_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/"
+    "models/{model}:generateContent"
+)
 
 DEFAULT_MODEL = "gemini-3.6-flash"
+DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image"
 MAX_EXTRA_CHARS = 1000
 
 DEFAULT_CONNECT_TIMEOUT = 15
 DEFAULT_READ_TIMEOUT = 240
+IMAGE_READ_TIMEOUT = 90
 
 DEFAULT_THINKING_LEVEL = "medium"
 DEFAULT_DRAFT_THINKING_LEVEL = "low"
@@ -44,6 +52,7 @@ TIMEOUT_MESSAGE = (
 
 DEFAULT_RETRY_WAIT_SECONDS = 2
 DEFAULT_PAPERS_PER_REQUEST = 1
+DEFAULT_MAX_DIAGRAMS_PER_EXAM = 6
 
 
 class ExamGenerationError(Exception):
@@ -86,6 +95,13 @@ def _get_float_setting(name, default):
         return float(default)
 
 
+def _get_bool_setting(name, default=True):
+    raw = _get_setting(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 # ==================================================
 # 1. BUILD THE PROMPTS
 # ==================================================
@@ -108,8 +124,10 @@ FORMAT_RULES = """FORMATTING RULES (the text is displayed by Streamlit, which re
 - Put each part of a multi-part question, such as (a), (b), (c), on its own
   line with its marks at the end, for example [3].
 - Put each step of a markscheme on its own line.
-- Never refer to a diagram, graph or figure you cannot draw. Describe the
-  situation in words, or give the data in a table instead."""
+- When a question genuinely needs a diagram, circuit, apparatus, or graph,
+  include ONE line: === DIAGRAM: <concise description with exact labels,
+  values, axes, and arrows> === inside the question text. Otherwise do not
+  include a DIAGRAM line."""
 
 OUTPUT_FORMAT = """OUTPUT FORMAT (follow it exactly, because a program reads your answer):
 - Start each paper with one line: === PAPER: <name> | <title> | <minutes> ===
@@ -130,6 +148,7 @@ Solve $2x + 3 = 11$.
 === MARKSCHEME ===
 $2x = 8$ (M1)
 $x = 4$ (A1)"""
+
 
 def _topic_lines(config):
     lines = []
@@ -473,8 +492,85 @@ def _call_with_fallback(prompt, api_key, models, thinking_level=None, phase="dra
     raise last_error
 
 
+def generate_diagram(description, api_key=None, model=None, aspect_ratio="4:3", timing_log=None, on_log=None):
+    """Generate an IB-style black-and-white diagram via Gemini image output."""
+    api_key = api_key or _get_setting("GEMINI_API_KEY")
+    if not api_key:
+        return None
+
+    models = [
+        m.strip()
+        for m in (model or _get_setting("GEMINI_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)).split(",")
+        if m.strip()
+    ]
+    connect_timeout = _get_float_setting("CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
+
+    prompt = (
+        "Clean black-and-white IB Diploma Programme exam diagram on a pure white "
+        "background. Crisp vector-like lines, clear sans-serif labels, no shading "
+        "or decorative clutter. "
+        f"Draw: {description}"
+    )
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseModalities": ["IMAGE"],
+            "imageConfig": {"aspectRatio": aspect_ratio},
+        },
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+
+    for img_model in models:
+        t0 = time.monotonic()
+        try:
+            resp = requests.post(
+                IMAGE_API_URL.format(model=img_model),
+                headers=headers,
+                json=body,
+                timeout=(connect_timeout, IMAGE_READ_TIMEOUT),
+            )
+            dt = time.monotonic() - t0
+            if resp.status_code != 200:
+                resp.close()
+                if timing_log is not None:
+                    timing_log.append({
+                        "phase": "diagram", "model": img_model, "thinking": "none",
+                        "status": str(resp.status_code), "ttfb_s": None,
+                        "duration_s": round(dt, 2), "chars": 0,
+                    })
+                continue
+
+            data = resp.json()
+            resp.close()
+            for cand in data.get("candidates") or []:
+                for part in (cand.get("content") or {}).get("parts") or []:
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if inline and inline.get("data"):
+                        b64_data = inline["data"]
+                        if timing_log is not None:
+                            timing_log.append({
+                                "phase": "diagram", "model": img_model, "thinking": "none",
+                                "status": "ok", "ttfb_s": round(dt, 2),
+                                "duration_s": round(dt, 2), "chars": len(b64_data),
+                            })
+                        _emit_log(on_log, f"[diagram] {img_model} ok ({dt:.1f}s)")
+                        return {
+                            "mime_type": inline.get("mimeType") or inline.get("mime_type") or "image/png",
+                            "data_b64": b64_data,
+                            "caption": description,
+                            "model": img_model,
+                        }
+        except requests.RequestException:
+            continue
+
+    return None
+
+
 # ==================================================
-# 3. CLEAN UP & 4. PARSE (unchanged)
+# 3. CLEAN UP & 4. PARSE
 # ==================================================
 
 _LATEX_TABLE = re.compile(
@@ -487,6 +583,9 @@ _ALL_OPTIONS_ON_ONE_LINE = re.compile(r"^\s*\(?A[\.\)]\s.+\s\(?B[\.\)]\s.+\s\(?C
 _SPLIT_OPTIONS = re.compile(r"[ \t]+(?=\(?[B-D][\.\)]\s)")
 _SPLIT_PARTS = re.compile(r"(?<=[\]\.\?:])[ \t]+(?=\((?:[b-h]|ii|iii|iv|v|vi{1,3})\)\s)")
 _MARKER = re.compile(r"^===\s*(PAPER|QUESTION|MARKSCHEME)\s*(?::\s*(.*?))?\s*===\s*$")
+_DIAGRAM_TAG = re.compile(r"===\s*DIAGRAM\s*:\s*(.*?)\s*===")
+_MCQ_BLOCK = re.compile(r"(?m)^A\.\s+.+\n+B\.\s+.+\n+C\.\s+.+\n+D\.\s+.+")
+_SUBPART_BLOCK = re.compile(r"(?m)^\([a-z]\)\s+")
 
 
 def _clean_cell(cell):
@@ -604,8 +703,15 @@ def parse_exam(text):
 
     for paper in papers:
         for q in paper["questions"]:
-            q["question"] = clean_text(q["question"])
+            raw_q = q["question"]
+            diagram_specs = [m.group(1).strip() for m in _DIAGRAM_TAG.finditer(raw_q) if m.group(1).strip()]
+            raw_q = _DIAGRAM_TAG.sub("", raw_q)
+            q["question"] = clean_text(raw_q)
             q["markscheme"] = clean_text(q["markscheme"])
+            q["diagram_specs"] = diagram_specs
+            q["images"] = []
+            if _MCQ_BLOCK.search(q["question"]) and not _SUBPART_BLOCK.search(q["question"]):
+                q["marks"] = 1
     return [p for p in papers if p["questions"]]
 
 
@@ -633,10 +739,18 @@ def _verify_group(config, group, draft_text, api_key, models, timing_log=None, o
         len(new["questions"]) == len(old["questions"])
         for new, old in zip(checked, original)
     )
-    return checked if same_shape else None
+    if not same_shape:
+        return None
+
+    # Preserve any generated diagrams from the draft if the verifier didn't re-emit tags
+    for new_p, old_p in zip(checked, original):
+        for new_q, old_q in zip(new_p["questions"], old_p["questions"]):
+            if not new_q.get("images") and old_q.get("images"):
+                new_q["images"] = old_q["images"]
+    return checked
 
 
-def generate_exam(config, on_progress=None, verify=False, on_log=None):
+def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_diagrams=None):
     api_key = _get_setting("GEMINI_API_KEY")
     if not api_key:
         raise ExamGenerationError("No API key found. Add GEMINI_API_KEY to .streamlit/secrets.toml.")
@@ -652,6 +766,10 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None):
         per_request = max(1, int(_get_setting("PAPERS_PER_REQUEST", DEFAULT_PAPERS_PER_REQUEST)))
     except ValueError:
         per_request = DEFAULT_PAPERS_PER_REQUEST
+
+    if generate_diagrams is None:
+        generate_diagrams = _get_bool_setting("ENABLE_DIAGRAMS", True)
+    max_diagrams = max(0, int(_get_float_setting("MAX_DIAGRAMS_PER_EXAM", DEFAULT_MAX_DIAGRAMS_PER_EXAM)))
 
     requested = config["paper_structure"]
     groups = [requested[i:i + per_request] for i in range(0, len(requested), per_request)]
@@ -708,6 +826,27 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None):
 
         all_papers.extend(parsed)
 
+    if generate_diagrams and max_diagrams > 0:
+        diagram_count = 0
+        for paper in all_papers:
+            for q in paper["questions"]:
+                for spec in q.get("diagram_specs") or []:
+                    if diagram_count >= max_diagrams:
+                        break
+                    img = generate_diagram(
+                        spec,
+                        api_key=api_key,
+                        timing_log=timing_log,
+                        on_log=on_log,
+                    )
+                    if img:
+                        q["images"].append(img)
+                        diagram_count += 1
+                if diagram_count >= max_diagrams:
+                    break
+            if diagram_count >= max_diagrams:
+                break
+
     if on_progress:
         on_progress(1.0, "Done")
 
@@ -740,6 +879,8 @@ def exam_to_markdown(exam, config, include_markscheme=True):
             marks = f" [{question['marks']} marks]" if question["marks"] else ""
             lines.append(f"### Question {number}{marks}")
             lines.append(question["question"])
+            for spec in question.get("diagram_specs") or []:
+                lines.append(f"*[Diagram: {spec}]*")
             lines.append("")
             if include_markscheme:
                 lines.append("**Markscheme**")
