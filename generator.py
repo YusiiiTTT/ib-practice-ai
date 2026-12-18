@@ -1,4 +1,3 @@
-```python
 """
 generator.py
 
@@ -100,6 +99,29 @@ def _get_bool_setting(name, default=True):
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _is_timeout_exception(exc):
+    """Return True for direct timeouts or ConnectionErrors wrapping a read timeout."""
+    if isinstance(exc, requests.Timeout):
+        return True
+    seen = set()
+    stack = [exc]
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        name = type(current).__name__.lower()
+        msg = str(current).lower()
+        if "timeout" in name or "timed out" in msg or "read timed out" in msg:
+            return True
+        stack.append(getattr(current, "__cause__", None))
+        stack.append(getattr(current, "__context__", None))
+        for arg in getattr(current, "args", ()):
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+    return False
 
 
 # ==================================================
@@ -316,22 +338,18 @@ def _call_gemini(prompt, api_key, model, thinking_level=None, phase="draft", tim
                 timeout=(connect_timeout, read_timeout),
                 stream=True,
             )
-        except requests.Timeout:
+        except requests.RequestException as exc:
             dt = time.monotonic() - t0
+            is_timeout = _is_timeout_exception(exc)
+            status = "timeout" if is_timeout else "conn_error"
             if timing_log is not None:
                 timing_log.append({
                     "phase": phase, "model": model, "thinking": thinking_level,
-                    "status": "timeout", "ttfb_s": None, "duration_s": round(dt, 2), "chars": 0,
+                    "status": status, "ttfb_s": None, "duration_s": round(dt, 2), "chars": 0,
                 })
-            _emit_log(on_log, f"[{phase}] {model} TIMEOUT after {dt:.1f}s")
-            raise RequestTimeoutError(TIMEOUT_MESSAGE)
-        except requests.RequestException:
-            dt = time.monotonic() - t0
-            if timing_log is not None:
-                timing_log.append({
-                    "phase": phase, "model": model, "thinking": thinking_level,
-                    "status": "conn_error", "ttfb_s": None, "duration_s": round(dt, 2), "chars": 0,
-                })
+            if is_timeout:
+                _emit_log(on_log, f"[{phase}] {model} TIMEOUT after {dt:.1f}s")
+                raise RequestTimeoutError(TIMEOUT_MESSAGE)
             raise ExamGenerationError(
                 "Could not reach the AI service. Check your internet "
                 "connection and try again."
@@ -416,15 +434,15 @@ def _call_gemini(prompt, api_key, model, thinking_level=None, phase="draft", tim
                     pieces.append(txt)
 
             finish_reason = candidate.get("finishReason") or finish_reason
-    except requests.Timeout:
+    except requests.RequestException as exc:
         dt = time.monotonic() - t0
-        if timing_log is not None:
-            timing_log.append({
-                "phase": phase, "model": model, "thinking": thinking_level,
-                "status": "stream_timeout", "ttfb_s": None, "duration_s": round(dt, 2), "chars": 0,
-            })
-        raise RequestTimeoutError(TIMEOUT_MESSAGE)
-    except requests.RequestException:
+        if _is_timeout_exception(exc):
+            if timing_log is not None:
+                timing_log.append({
+                    "phase": phase, "model": model, "thinking": thinking_level,
+                    "status": "stream_timeout", "ttfb_s": None, "duration_s": round(dt, 2), "chars": 0,
+                })
+            raise RequestTimeoutError(TIMEOUT_MESSAGE)
         raise ExamGenerationError("The connection to the AI broke while the exam was being written.")
     finally:
         response.close()
@@ -503,6 +521,9 @@ def generate_diagram(description, api_key=None, model=None, aspect_ratio="4:3", 
         for m in (model or _get_setting("GEMINI_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)).split(",")
         if m.strip()
     ]
+    if not models:
+        return None
+
     connect_timeout = _get_float_setting("CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
 
     prompt = (
@@ -586,6 +607,10 @@ _MARKER = re.compile(r"^===\s*(PAPER|QUESTION|MARKSCHEME)\s*(?::\s*(.*?))?\s*===
 _DIAGRAM_TAG = re.compile(r"===\s*DIAGRAM\s*:\s*(.*?)\s*===")
 _MCQ_BLOCK = re.compile(r"(?m)^A\.\s+.+\n+B\.\s+.+\n+C\.\s+.+\n+D\.\s+.+")
 _SUBPART_BLOCK = re.compile(r"(?m)^\([a-z]\)\s+")
+
+
+def _normalize_paper_name(name):
+    return re.sub(r"\s+", " ", (name or "").strip().lower())
 
 
 def _clean_cell(cell):
@@ -701,18 +726,28 @@ def parse_exam(text):
         if question is not None and target:
             question[target] += line + "\n"
 
+    valid_papers = []
     for paper in papers:
+        valid_questions = []
         for q in paper["questions"]:
             raw_q = q["question"]
             diagram_specs = [m.group(1).strip() for m in _DIAGRAM_TAG.finditer(raw_q) if m.group(1).strip()]
             raw_q = _DIAGRAM_TAG.sub("", raw_q)
-            q["question"] = clean_text(raw_q)
-            q["markscheme"] = clean_text(q["markscheme"])
+            cleaned_q = clean_text(raw_q)
+            cleaned_ms = clean_text(q["markscheme"])
+            if not cleaned_q or not cleaned_ms:
+                continue
+            q["question"] = cleaned_q
+            q["markscheme"] = cleaned_ms
             q["diagram_specs"] = diagram_specs
             q["images"] = []
             if _MCQ_BLOCK.search(q["question"]) and not _SUBPART_BLOCK.search(q["question"]):
                 q["marks"] = 1
-    return [p for p in papers if p["questions"]]
+            valid_questions.append(q)
+        if valid_questions:
+            paper["questions"] = valid_questions
+            valid_papers.append(paper)
+    return valid_papers
 
 
 # ==================================================
@@ -720,6 +755,7 @@ def parse_exam(text):
 # ==================================================
 
 def _verify_group(config, group, draft_text, api_key, models, timing_log=None, on_log=None):
+    """Best-effort second AI pass; does not guarantee exam correctness."""
     prompt = build_verify_prompt(config, group, draft_text)
     verify_thinking = _get_setting("THINKING_LEVEL", DEFAULT_THINKING_LEVEL)
     try:
@@ -735,18 +771,23 @@ def _verify_group(config, group, draft_text, api_key, models, timing_log=None, o
 
     checked = parse_exam(reply)
     original = parse_exam(draft_text)
-    same_shape = len(checked) == len(original) and all(
-        len(new["questions"]) == len(old["questions"])
-        for new, old in zip(checked, original)
+    same_shape = (
+        len(checked) == len(original)
+        and all(
+            _normalize_paper_name(new["name"]) == _normalize_paper_name(old["name"])
+            and len(new["questions"]) == len(old["questions"])
+            for new, old in zip(checked, original)
+        )
     )
     if not same_shape:
         return None
 
-    # Preserve any generated diagrams from the draft if the verifier didn't re-emit tags
     for new_p, old_p in zip(checked, original):
         for new_q, old_q in zip(new_p["questions"], old_p["questions"]):
+            if not new_q.get("diagram_specs"):
+                new_q["diagram_specs"] = list(old_q.get("diagram_specs", []))
             if not new_q.get("images") and old_q.get("images"):
-                new_q["images"] = old_q["images"]
+                new_q["images"] = list(old_q["images"])
     return checked
 
 
@@ -760,6 +801,9 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
         for name in _get_setting("GEMINI_MODEL", DEFAULT_MODEL).split(",")
         if name.strip()
     ]
+    if not models:
+        raise ExamGenerationError("No AI model is configured.")
+
     draft_thinking = _get_setting("DRAFT_THINKING_LEVEL", DEFAULT_DRAFT_THINKING_LEVEL)
 
     try:
@@ -826,13 +870,23 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
 
         all_papers.extend(parsed)
 
+    generated_names = {_normalize_paper_name(p["name"]) for p in all_papers}
+    missing_papers = [
+        paper["name"]
+        for paper in requested
+        if _normalize_paper_name(paper["name"]) not in generated_names
+    ]
+    if missing_papers:
+        _emit_log(on_log, f"[warn] missing requested papers: {', '.join(missing_papers)}")
+
     if generate_diagrams and max_diagrams > 0:
-        diagram_count = 0
+        diagram_attempts = 0
         for paper in all_papers:
             for q in paper["questions"]:
                 for spec in q.get("diagram_specs") or []:
-                    if diagram_count >= max_diagrams:
+                    if diagram_attempts >= max_diagrams:
                         break
+                    diagram_attempts += 1
                     img = generate_diagram(
                         spec,
                         api_key=api_key,
@@ -841,10 +895,9 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
                     )
                     if img:
                         q["images"].append(img)
-                        diagram_count += 1
-                if diagram_count >= max_diagrams:
+                if diagram_attempts >= max_diagrams:
                     break
-            if diagram_count >= max_diagrams:
+            if diagram_attempts >= max_diagrams:
                 break
 
     if on_progress:
@@ -858,6 +911,7 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
         "model": used_model,
         "verify_requested": verify,
         "verified": verify and everything_verified,
+        "missing_papers": missing_papers,
         "total_s": total_s,
         "timings": timing_log,
     }
