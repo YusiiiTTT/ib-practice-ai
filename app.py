@@ -438,7 +438,7 @@ def exam_to_ib_html(exam, config, include_markscheme=True):
     level_full = "Higher level" if config["level"] == "HL" else "Standard level"
     today = datetime.date.today()
     today_str = f"{today.day} {today.strftime('%B %Y')}"
-    exam_code = f"IB-{config['level']}-{subject[:3].upper()}-2026"
+    exam_code = f"IB-{config['level']}-{subject[:3].upper()}-{today.year}"
 
     papers_html = []
     markscheme_html = []
@@ -464,11 +464,19 @@ def exam_to_ib_html(exam, config, include_markscheme=True):
             if is_mcq_paper
             else "<li>Answers must be written within the answer boxes provided.</li>"
         )
-        calc_instruction = (
-            "<li>A calculator is NOT permitted for this paper.</li>"
-            if subject == "Mathematics AA" and "Paper 1" in p_name
-            else "<li>A calculator is required for this paper.</li>"
-        )
+        if subject == "Mathematics AA" and p_name == "Paper 1":
+            calc_instruction = (
+                "<li>A calculator is NOT permitted for this paper.</li>"
+            )
+        elif subject == "Mathematics AA" and p_name == "Paper 2":
+            calc_instruction = (
+                "<li>A graphical display calculator may be used.</li>"
+            )
+        else:
+            calc_instruction = (
+                "<li>A calculator may be used where permitted by the "
+                "subject's examination rules.</li>"
+            )
 
         papers_html.append(f"""
         <section class="ib-cover page-break">
@@ -566,7 +574,7 @@ def exam_to_ib_html(exam, config, include_markscheme=True):
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
-  onload="renderMathInElement(document.body, {{delimiters: [{{left: '$$', right: '$$', display: true}}, {{left: '$', right: '$', display: false}}]}});"></script>
+  onload="window.__katexReady = true; renderMathInElement(document.body, {{delimiters: [{{left: '$$', right: '$$', display: true}}, {{left: '$', right: '$', display: false}}]}}); document.getElementById('math-status').textContent = 'Math rendered (ready to print)';"></script>
 <style>
   @page {{
     size: A4;
@@ -586,7 +594,13 @@ def exam_to_ib_html(exam, config, include_markscheme=True):
     max-width: 210mm;
     margin: 0 auto 12px auto;
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }}
+  .math-status {{
+    font-size: 9.5pt;
+    color: #374151;
   }}
   .print-bar button {{
     background: #111827;
@@ -813,7 +827,8 @@ def exam_to_ib_html(exam, config, include_markscheme=True):
 </head>
 <body>
   <div class="print-bar">
-    <button onclick="window.print()">Print / Save as PDF</button>
+    <span id="math-status" class="math-status">Rendering math...</span>
+    <button onclick="if (!window.__katexReady) {{ alert('Wait for mathematical notation to finish rendering before printing.'); return; }} window.print();">Print / Save as PDF</button>
   </div>
   {"".join(papers_html)}
   {"".join(markscheme_html)}
@@ -845,6 +860,30 @@ def build_exam_config(
         "paper_structure": selected_papers,
         "additional_requirements": additional_requirements,
     }
+
+
+def _render_question_images_streamlit(images):
+    for img in images or []:
+        mime = img.get("mime_type", "image/png")
+        b64 = img.get("data_b64", "")
+        caption = html.escape(img.get("caption") or "Diagram")
+        if not b64:
+            continue
+        if mime == "image/svg+xml":
+            st.markdown(
+                f'<div style="text-align:center;margin:8px 0;">'
+                f'<img src="data:{mime};base64,{b64}" alt="{caption}" '
+                f'style="max-width:100%;height:auto;border:1px solid #e5e7eb;padding:6px;background:#fff;">'
+                f'<div style="font-size:0.85rem;color:#6b7280;margin-top:4px;">{caption}</div>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.image(
+                base64.b64decode(b64),
+                caption=img.get("caption") or "Diagram",
+                use_container_width=True,
+            )
 
 
 def render_exam(exam, config):
@@ -896,12 +935,7 @@ def render_exam(exam, config):
                 st.markdown(f"**Question {number}**{marks}")
                 st.markdown(question["question"])
 
-                for img in question.get("images") or []:
-                    st.image(
-                        base64.b64decode(img["data_b64"]),
-                        caption=img.get("caption") or "Diagram",
-                        use_container_width=True,
-                    )
+                _render_question_images_streamlit(question.get("images"))
 
                 with st.expander("Show markscheme"):
                     st.markdown(question["markscheme"])
@@ -929,6 +963,12 @@ def render_exam(exam, config):
             mime="text/markdown",
             use_container_width=True,
         )
+
+    st.caption(
+        "Export notes: HTML/PDF requires internet access for KaTeX math rendering "
+        "(wait for 'Math rendered' before printing). Markdown exports keep diagram "
+        "specs as text rather than embedded images."
+    )
 
     timing_logs = st.session_state.get("exam_timing_logs", [])
     timings = exam.get("timings", [])
@@ -1210,9 +1250,12 @@ if st.session_state.get("exam_confirmed", False):
     )
 
     include_diagrams = st.checkbox(
-        "Generate AI diagrams for questions that need them",
+        "Generate diagrams for questions that need them",
         value=True,
-        help="Calls the Gemini image model for any === DIAGRAM: ... === markers.",
+        help=(
+            "Creates diagrams locally using SVG, Matplotlib and RDKit "
+            "for questions containing === DIAGRAM: ... === markers."
+        ),
     )
 
     if st.button("Generate examination", type="primary", use_container_width=True):

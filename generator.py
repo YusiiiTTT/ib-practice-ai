@@ -8,13 +8,18 @@ The flow is:
     config (from the app)  ->  build_prompt()  ->  Gemini API
     ->  plain text answer  ->  parse_exam()  ->  papers / questions
     ->  (optional) a second AI pass that re-solves and corrects them
-    ->  (optional) diagram generation for === DIAGRAM: ... === markers
+    ->  (optional) deterministic local diagram generation (SVG / Matplotlib / RDKit)
 """
 
+import ast
+import base64
+import io
 import json
+import math
 import os
 import re
 import time
+import xml.etree.ElementTree as ET
 
 import requests
 
@@ -27,18 +32,12 @@ API_URL = (
     "https://generativelanguage.googleapis.com/v1beta/"
     "models/{model}:streamGenerateContent?alt=sse"
 )
-IMAGE_API_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/"
-    "models/{model}:generateContent"
-)
 
 DEFAULT_MODEL = "gemini-3.6-flash"
-DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image"
 MAX_EXTRA_CHARS = 1000
 
 DEFAULT_CONNECT_TIMEOUT = 15
 DEFAULT_READ_TIMEOUT = 240
-IMAGE_READ_TIMEOUT = 90
 
 DEFAULT_THINKING_LEVEL = "medium"
 DEFAULT_DRAFT_THINKING_LEVEL = "low"
@@ -94,6 +93,18 @@ def _get_float_setting(name, default):
         return float(default)
 
 
+def _get_non_negative_int_setting(name, default):
+    """Read an integer setting allowing 0; only fall back on missing/invalid values."""
+    raw = _get_setting(name)
+    if raw is None or str(raw).strip() == "":
+        return int(default)
+    try:
+        value = int(float(str(raw).strip()))
+        return max(0, value)
+    except ValueError:
+        return int(default)
+
+
 def _get_bool_setting(name, default=True):
     raw = _get_setting(name)
     if raw is None:
@@ -146,10 +157,17 @@ FORMAT_RULES = """FORMATTING RULES (the text is displayed by Streamlit, which re
 - Put each part of a multi-part question, such as (a), (b), (c), on its own
   line with its marks at the end, for example [3].
 - Put each step of a markscheme on its own line.
-- When a question genuinely needs a diagram, circuit, apparatus, or graph,
-  include ONE line: === DIAGRAM: <concise description with exact labels,
-  values, axes, and arrows> === inside the question text. Otherwise do not
-  include a DIAGRAM line."""
+- When a question genuinely needs a diagram, include ONE structured line
+  inside the question text using one of these exact formats:
+  1. Free-body diagram (optional 4th field is relative magnitude):
+     === DIAGRAM: fbd | caption=Block on incline | slope_deg=30 | forces=W:down:mg:1.4,N:up_perp:N:1.2,f:up_slope:f:0.6,T:right_slope:T:0.9 ===
+  2. Circuit diagram (optional parallel branch):
+     === DIAGRAM: circuit | caption=Series-parallel loop | source=12V | components=R1:10ohm,A:ammeter,V:voltmeter | parallel=R2:20ohm,R3:30ohm ===
+  3. Mathematics graph:
+     === DIAGRAM: graph | caption=f(x) = x^2 - 4x + 3 | expr=x**2 - 4*x + 3 | xmin=-2 | xmax=6 | xlabel=x | ylabel=f(x) ===
+  4. Chemistry molecular structure (SMILES):
+     === DIAGRAM: molecule | caption=Ethanol | smiles=CCO ===
+  Otherwise do not include a DIAGRAM line."""
 
 OUTPUT_FORMAT = """OUTPUT FORMAT (follow it exactly, because a program reads your answer):
 - Start each paper with one line: === PAPER: <name> | <title> | <minutes> ===
@@ -265,10 +283,10 @@ For EVERY question:
 4. If anything is wrong, correct the markscheme. If the question itself is
    flawed, fix the question so that it is correct and answerable.
 
-Keep the same papers, the same number of questions and the same mark
-totals. Copy every question and markscheme that is already correct
-unchanged. Also repair any broken formatting, such as LaTeX tables, so the
-formatting rules below are followed.
+Keep the same papers, the same number of questions and the exact same mark
+allocations and totals. Copy every question and markscheme that is already
+correct unchanged. Also repair any broken formatting, such as LaTeX tables,
+so the formatting rules below are followed.
 
 {FORMAT_RULES}
 
@@ -510,84 +528,498 @@ def _call_with_fallback(prompt, api_key, models, thinking_level=None, phase="dra
     raise last_error
 
 
-def generate_diagram(description, api_key=None, model=None, aspect_ratio="4:3", timing_log=None, on_log=None):
-    """Generate an IB-style black-and-white diagram via Gemini image output."""
-    api_key = api_key or _get_setting("GEMINI_API_KEY")
-    if not api_key:
-        return None
+# ==================================================
+# 2B. DETERMINISTIC DIAGRAM GENERATORS
+# ==================================================
 
-    models = [
-        m.strip()
-        for m in (model or _get_setting("GEMINI_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)).split(",")
-        if m.strip()
-    ]
-    if not models:
-        return None
+class DiagramGenerationFailed(Exception):
+    """Raised when a diagram cannot be accurately generated."""
 
-    connect_timeout = _get_float_setting("CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
 
-    prompt = (
-        "Clean black-and-white IB Diploma Programme exam diagram on a pure white "
-        "background. Crisp vector-like lines, clear sans-serif labels, no shading "
-        "or decorative clutter. "
-        f"Draw: {description}"
+def _svg_to_asset(svg_str, caption, engine, is_placeholder=False):
+    b64 = base64.b64encode(svg_str.encode("utf-8")).decode("ascii")
+    return {
+        "mime_type": "image/svg+xml",
+        "data_b64": b64,
+        "caption": caption,
+        "model": engine,
+        "status": "placeholder" if is_placeholder else "ok",
+        "is_placeholder": is_placeholder,
+    }
+
+
+def _missing_diagram_asset(caption, engine, reason):
+    svg = ET.Element(
+        "svg",
+        {"xmlns": "http://www.w3.org/2000/svg", "viewBox": "0 0 520 120", "width": "520", "height": "120"},
     )
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseModalities": ["IMAGE"],
-            "imageConfig": {"aspectRatio": aspect_ratio},
+    ET.SubElement(
+        svg,
+        "rect",
+        {
+            "x": "2",
+            "y": "2",
+            "width": "516",
+            "height": "116",
+            "fill": "#fef2f2",
+            "stroke": "#b91c1c",
+            "stroke-width": "1.5",
+            "stroke-dasharray": "6,4",
         },
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": api_key,
+    )
+    t1 = ET.SubElement(
+        svg,
+        "text",
+        {"x": "18", "y": "42", "font-family": "Arial, sans-serif", "font-size": "14", "font-weight": "bold", "fill": "#991b1b"},
+    )
+    t1.text = f"Diagram unavailable: {caption}"
+    t2 = ET.SubElement(
+        svg,
+        "text",
+        {"x": "18", "y": "74", "font-family": "Arial, sans-serif", "font-size": "12", "fill": "#7f1d1d"},
+    )
+    t2.text = f"Reason: {reason}"
+    return _svg_to_asset(ET.tostring(svg, encoding="unicode"), caption, engine, is_placeholder=True)
+
+
+def _parse_diagram_spec(spec):
+    """Parse 'kind | k=v | k=v' or free-text fallback."""
+    parts = [p.strip() for p in (spec or "").split("|")]
+    raw_kind = (parts[0] if parts else "").lower()
+
+    if raw_kind in ("fbd", "free_body", "free-body"):
+        kind = "fbd"
+    elif raw_kind in ("circuit", "circuits"):
+        kind = "circuit"
+    elif raw_kind in ("graph", "plot", "math_graph"):
+        kind = "graph"
+    elif raw_kind in ("molecule", "chem", "chemistry", "smiles"):
+        kind = "molecule"
+    else:
+        low = (spec or "").lower()
+        if any(w in low for w in ("smiles=", "benzene", "ethanol", "molecule", "alkane", "ester")):
+            kind = "molecule"
+        elif any(w in low for w in ("resistor", "circuit", "battery", "voltmeter", "ammeter", "emf")):
+            kind = "circuit"
+        elif any(w in low for w in ("force", "incline", "friction", "normal", "free-body", "free body")):
+            kind = "fbd"
+        else:
+            kind = "graph"
+
+    params = {}
+    for item in parts[1:]:
+        if "=" in item:
+            k, v = item.split("=", 1)
+            params[k.strip().lower()] = v.strip()
+
+    caption = params.get("caption") or spec.strip() or kind.upper()
+    return kind, params, caption
+
+
+def _svg_arrow(parent, x1, y1, x2, y2, label="", label_dx=0, label_dy=-6):
+    ET.SubElement(
+        parent,
+        "line",
+        {
+            "x1": f"{x1:.1f}",
+            "y1": f"{y1:.1f}",
+            "x2": f"{x2:.1f}",
+            "y2": f"{y2:.1f}",
+            "stroke": "#111827",
+            "stroke-width": "2.2",
+            "marker-end": "url(#arrow)",
+        },
+    )
+    if label:
+        t = ET.SubElement(
+            parent,
+            "text",
+            {
+                "x": f"{x2 + label_dx:.1f}",
+                "y": f"{y2 + label_dy:.1f}",
+                "font-family": "Arial, sans-serif",
+                "font-size": "13",
+                "font-weight": "bold",
+                "fill": "#111827",
+            },
+        )
+        t.text = label
+
+
+def _render_fbd_svg(params, caption):
+    try:
+        slope_deg = max(-45.0, min(45.0, float(params.get("slope_deg", 0))))
+    except ValueError:
+        slope_deg = 0.0
+
+    rad = math.radians(slope_deg)
+    svg = ET.Element(
+        "svg",
+        {"xmlns": "http://www.w3.org/2000/svg", "viewBox": "0 0 460 300", "width": "460", "height": "300"},
+    )
+    defs = ET.SubElement(svg, "defs")
+    marker = ET.SubElement(
+        defs,
+        "marker",
+        {
+            "id": "arrow",
+            "viewBox": "0 0 10 10",
+            "refX": "8",
+            "refY": "5",
+            "markerWidth": "7",
+            "markerHeight": "7",
+            "orient": "auto-start-reverse",
+        },
+    )
+    ET.SubElement(marker, "path", {"d": "M 0 1 L 10 5 L 0 9 z", "fill": "#111827"})
+    ET.SubElement(svg, "rect", {"x": "0", "y": "0", "width": "460", "height": "300", "fill": "#ffffff"})
+
+    cx, cy = 230.0, 150.0
+    if abs(slope_deg) > 0.5:
+        dx = 160.0 * math.cos(rad)
+        dy = 160.0 * math.sin(rad)
+        ET.SubElement(
+            svg,
+            "line",
+            {
+                "x1": f"{cx - dx:.1f}",
+                "y1": f"{cy - dy + 28:.1f}",
+                "x2": f"{cx + dx:.1f}",
+                "y2": f"{cy + dy + 28:.1f}",
+                "stroke": "#9ca3af",
+                "stroke-width": "1.5",
+                "stroke-dasharray": "5,4",
+            },
+        )
+
+    ET.SubElement(svg, "circle", {"cx": f"{cx:.1f}", "cy": f"{cy:.1f}", "r": "6", "fill": "#111827"})
+
+    forces_raw = params.get("forces", "W:down:mg:1.0,N:up_perp:N:1.0")
+    direction_map = {
+        "down": (0.0, 1.0, 8, 16),
+        "up": (0.0, -1.0, 8, -8),
+        "left": (-1.0, 0.0, -34, -8),
+        "right": (1.0, 0.0, 8, -8),
+        "up_perp": (math.sin(rad), -math.cos(rad), 8, -8),
+        "down_perp": (-math.sin(rad), math.cos(rad), 8, 16),
+        "up_slope": (-math.cos(rad), -math.sin(rad), -36, -8),
+        "left_slope": (-math.cos(rad), -math.sin(rad), -36, -8),
+        "down_slope": (math.cos(rad), math.sin(rad), 8, 16),
+        "right_slope": (math.cos(rad), math.sin(rad), 8, 16),
     }
 
-    for img_model in models:
-        t0 = time.monotonic()
-        try:
-            resp = requests.post(
-                IMAGE_API_URL.format(model=img_model),
-                headers=headers,
-                json=body,
-                timeout=(connect_timeout, IMAGE_READ_TIMEOUT),
-            )
-            dt = time.monotonic() - t0
-            if resp.status_code != 200:
-                resp.close()
-                if timing_log is not None:
-                    timing_log.append({
-                        "phase": "diagram", "model": img_model, "thinking": "none",
-                        "status": str(resp.status_code), "ttfb_s": None,
-                        "duration_s": round(dt, 2), "chars": 0,
-                    })
-                continue
-
-            data = resp.json()
-            resp.close()
-            for cand in data.get("candidates") or []:
-                for part in (cand.get("content") or {}).get("parts") or []:
-                    inline = part.get("inlineData") or part.get("inline_data")
-                    if inline and inline.get("data"):
-                        b64_data = inline["data"]
-                        if timing_log is not None:
-                            timing_log.append({
-                                "phase": "diagram", "model": img_model, "thinking": "none",
-                                "status": "ok", "ttfb_s": round(dt, 2),
-                                "duration_s": round(dt, 2), "chars": len(b64_data),
-                            })
-                        _emit_log(on_log, f"[diagram] {img_model} ok ({dt:.1f}s)")
-                        return {
-                            "mime_type": inline.get("mimeType") or inline.get("mime_type") or "image/png",
-                            "data_b64": b64_data,
-                            "caption": description,
-                            "model": img_model,
-                        }
-        except requests.RequestException:
+    parsed_forces = []
+    for entry in forces_raw.split(","):
+        entry = entry.strip()
+        if not entry:
             continue
+        bits = [b.strip() for b in entry.split(":")]
+        if len(bits) < 2:
+            continue
+        direction = bits[1].lower()
+        if direction not in direction_map:
+            raise DiagramGenerationFailed(f"Unknown FBD direction '{direction}'")
+        label = bits[2] if len(bits) >= 3 and bits[2] else bits[0]
+        mag = 1.0
+        if len(bits) >= 4 and bits[3]:
+            try:
+                mag = max(0.2, float(bits[3]))
+            except ValueError:
+                mag = 1.0
+        parsed_forces.append((direction, label, mag))
 
-    return None
+    max_mag = max((m for _, _, m in parsed_forces), default=1.0)
+    for direction, label, mag in parsed_forces:
+        ux, uy, ldx, ldy = direction_map[direction]
+        scale = mag / max_mag if max_mag > 0 else 1.0
+        length = 38.0 + 62.0 * scale
+        _svg_arrow(svg, cx, cy, cx + ux * length, cy + uy * length, label=label, label_dx=ldx, label_dy=ldy)
+
+    title = ET.SubElement(
+        svg,
+        "text",
+        {"x": "16", "y": "24", "font-family": "Arial, sans-serif", "font-size": "13", "fill": "#374151"},
+    )
+    title.text = f"Free-body diagram: {caption}"
+    return _svg_to_asset(ET.tostring(svg, encoding="unicode"), caption, "svg-fbd")
+
+
+def _draw_resistor_zigzag(parent, x, y, horizontal=True, label=""):
+    if horizontal:
+        pts = [
+            (x - 32, y), (x - 22, y), (x - 16, y - 9), (x - 6, y + 9),
+            (x + 4, y - 9), (x + 14, y + 9), (x + 22, y), (x + 32, y),
+        ]
+        lx, ly = x - 18, y - 16
+    else:
+        pts = [
+            (x, y - 32), (x, y - 22), (x - 9, y - 16), (x + 9, y - 6),
+            (x - 9, y + 4), (x + 9, y + 14), (x, y + 22), (x, y + 32),
+        ]
+        lx, ly = x + 16, y + 4
+    ET.SubElement(
+        parent,
+        "polyline",
+        {
+            "points": " ".join(f"{px},{py}" for px, py in pts),
+            "fill": "none",
+            "stroke": "#111827",
+            "stroke-width": "2.0",
+        },
+    )
+    if label:
+        t = ET.SubElement(
+            parent,
+            "text",
+            {"x": str(lx), "y": str(ly), "font-family": "Arial, sans-serif", "font-size": "12", "font-weight": "bold", "fill": "#111827"},
+        )
+        t.text = label
+
+
+def _draw_meter(parent, x, y, symbol="A"):
+    ET.SubElement(parent, "circle", {"cx": str(x), "cy": str(y), "r": "14", "fill": "#ffffff", "stroke": "#111827", "stroke-width": "2.0"})
+    t = ET.SubElement(
+        parent,
+        "text",
+        {"x": str(x - 5), "y": str(y + 5), "font-family": "Arial, sans-serif", "font-size": "13", "font-weight": "bold", "fill": "#111827"},
+    )
+    t.text = symbol
+
+
+def _draw_switch(parent, x, y, closed=True):
+    ET.SubElement(parent, "line", {"x1": str(x - 24), "y1": str(y), "x2": str(x - 10), "y2": str(y), "stroke": "#111827", "stroke-width": "2.0"})
+    ET.SubElement(parent, "line", {"x1": str(x + 10), "y1": str(y), "x2": str(x + 24), "y2": str(y), "stroke": "#111827", "stroke-width": "2.0"})
+    ET.SubElement(parent, "circle", {"cx": str(x - 10), "cy": str(y), "r": "2.5", "fill": "#111827"})
+    ET.SubElement(parent, "circle", {"cx": str(x + 10), "cy": str(y), "r": "2.5", "fill": "#111827"})
+    y2 = y if closed else y - 14
+    ET.SubElement(parent, "line", {"x1": str(x - 10), "y1": str(y), "x2": str(x + 10), "y2": str(y2), "stroke": "#111827", "stroke-width": "2.0"})
+
+
+def _render_circuit_component(parent, comp_spec, x, y, horizontal=True):
+    parts = [p.strip() for p in comp_spec.split(":")]
+    kind = (parts[0] if parts else "R").upper()
+    label = parts[1] if len(parts) > 1 and parts[1] else kind
+    if kind in ("A", "AMMETER"):
+        _draw_meter(parent, x, y, "A")
+    elif kind in ("V", "VOLTMETER"):
+        _draw_meter(parent, x, y, "V")
+    elif kind in ("SW", "SWITCH"):
+        _draw_switch(parent, x, y, closed=True)
+    else:
+        _draw_resistor_zigzag(parent, x, y, horizontal=horizontal, label=label)
+
+
+def _render_circuit_svg(params, caption):
+    source = params.get("source", "V")
+    comp_raw = params.get("components", "R1:R")
+    parallel_raw = params.get("parallel", "")
+    comps = [c.strip() for c in comp_raw.split(",") if c.strip()]
+    parallel_comps = [c.strip() for c in parallel_raw.split(",") if c.strip()]
+
+    svg = ET.Element(
+        "svg",
+        {"xmlns": "http://www.w3.org/2000/svg", "viewBox": "0 0 540 300", "width": "540", "height": "300"},
+    )
+    ET.SubElement(svg, "rect", {"x": "0", "y": "0", "width": "540", "height": "300", "fill": "#ffffff"})
+
+    left, right, top, bottom = 75, 470, 65, 240
+    # Outer loop wires
+    ET.SubElement(svg, "line", {"x1": str(left), "y1": str(top), "x2": str(right), "y2": str(top), "stroke": "#111827", "stroke-width": "2.0"})
+    ET.SubElement(svg, "line", {"x1": str(left), "y1": str(bottom), "x2": str(right), "y2": str(bottom), "stroke": "#111827", "stroke-width": "2.0"})
+    ET.SubElement(svg, "line", {"x1": str(left), "y1": str(top), "x2": str(left), "y2": str(bottom), "stroke": "#111827", "stroke-width": "2.0"})
+    ET.SubElement(svg, "line", {"x1": str(right), "y1": str(top), "x2": str(right), "y2": str(bottom), "stroke": "#111827", "stroke-width": "2.0"})
+
+    # Source cell plates on left branch
+    mid_y = (top + bottom) // 2
+    ET.SubElement(svg, "rect", {"x": str(left - 18), "y": str(mid_y - 18), "width": "36", "height": "36", "fill": "#ffffff"})
+    ET.SubElement(svg, "line", {"x1": str(left - 18), "y1": str(mid_y - 9), "x2": str(left + 18), "y2": str(mid_y - 9), "stroke": "#111827", "stroke-width": "3.2"})
+    ET.SubElement(svg, "line", {"x1": str(left - 10), "y1": str(mid_y + 9), "x2": str(left + 10), "y2": str(mid_y + 9), "stroke": "#111827", "stroke-width": "2.0"})
+    src_txt = ET.SubElement(svg, "text", {"x": "16", "y": str(mid_y + 5), "font-family": "Arial, sans-serif", "font-size": "13", "font-weight": "bold", "fill": "#111827"})
+    src_txt.text = source
+
+    # Series components across top
+    if comps:
+        xs = [left + (right - left) * (i + 1) / (len(comps) + 1) for i in range(len(comps))]
+        for x, comp in zip(xs, comps):
+            ET.SubElement(svg, "rect", {"x": f"{x - 32:.1f}", "y": f"{top - 16:.1f}", "width": "64", "height": "32", "fill": "#ffffff"})
+            _render_circuit_component(svg, comp, x, top, horizontal=True)
+
+    # Parallel branches on right side if specified
+    if parallel_comps:
+        p_left, p_right = 330, 470
+        n_branches = len(parallel_comps)
+        ys = [top + (bottom - top) * (i + 1) / (n_branches + 1) for i in range(n_branches)]
+        ET.SubElement(svg, "line", {"x1": str(p_left), "y1": str(ys[0]), "x2": str(p_left), "y2": str(ys[-1]), "stroke": "#111827", "stroke-width": "2.0"})
+        for y, comp in zip(ys, parallel_comps):
+            ET.SubElement(svg, "line", {"x1": str(p_left), "y1": str(y), "x2": str(p_right), "y2": str(y), "stroke": "#111827", "stroke-width": "2.0"})
+            mid_x = (p_left + p_right) / 2.0
+            ET.SubElement(svg, "rect", {"x": f"{mid_x - 32:.1f}", "y": f"{y - 16:.1f}", "width": "64", "height": "32", "fill": "#ffffff"})
+            _render_circuit_component(svg, comp, mid_x, y, horizontal=True)
+
+    title = ET.SubElement(svg, "text", {"x": "16", "y": "24", "font-family": "Arial, sans-serif", "font-size": "13", "fill": "#374151"})
+    title.text = f"Circuit diagram: {caption}"
+    return _svg_to_asset(ET.tostring(svg, encoding="unicode"), caption, "svg-circuit")
+
+
+_SAFE_FUNCS = {
+    "sin": math.sin,
+    "cos": math.cos,
+    "tan": math.tan,
+    "exp": math.exp,
+    "log": math.log,
+    "sqrt": math.sqrt,
+    "abs": abs,
+}
+_SAFE_CONSTS = {"pi": math.pi, "e": math.e}
+
+
+def _eval_math_ast(node, x_val):
+    if isinstance(node, ast.Expression):
+        return _eval_math_ast(node.body, x_val)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return float(node.value)
+    if isinstance(node, ast.Name):
+        if node.id == "x":
+            return float(x_val)
+        if node.id in _SAFE_CONSTS:
+            return float(_SAFE_CONSTS[node.id])
+        raise DiagramGenerationFailed(f"Disallowed identifier '{node.id}'")
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        val = _eval_math_ast(node.operand, x_val)
+        return val if isinstance(node.op, ast.UAdd) else -val
+    if isinstance(node, ast.BinOp):
+        left = _eval_math_ast(node.left, x_val)
+        right = _eval_math_ast(node.right, x_val)
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Div):
+            return math.nan if right == 0 else left / right
+        if isinstance(node.op, ast.Pow):
+            return left ** right
+        raise DiagramGenerationFailed(f"Disallowed operator '{type(node.op).__name__}'")
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+        func = _SAFE_FUNCS.get(node.func.id)
+        if func is None or len(node.args) != 1:
+            raise DiagramGenerationFailed(f"Disallowed function '{node.func.id}'")
+        arg = _eval_math_ast(node.args[0], x_val)
+        try:
+            return float(func(arg))
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return math.nan
+    raise DiagramGenerationFailed("Unsupported expression syntax")
+
+
+def _render_graph_matplotlib(params, caption):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    try:
+        xmin = float(params.get("xmin", -5))
+        xmax = float(params.get("xmax", 5))
+    except ValueError as exc:
+        raise DiagramGenerationFailed("Invalid xmin/xmax bounds") from exc
+    if xmax <= xmin:
+        raise DiagramGenerationFailed("xmax must be greater than xmin")
+
+    expr = (params.get("expr") or "").replace("^", "**").strip()
+    if not expr:
+        raise DiagramGenerationFailed("Missing graph expression")
+
+    tree = ast.parse(expr, mode="eval")
+    xs = np.linspace(xmin, xmax, 400)
+    ys = []
+    for xv in xs:
+        val = _eval_math_ast(tree, float(xv))
+        ys.append(math.nan if not math.isfinite(val) or abs(val) > 1e4 else val)
+    y_arr = np.asarray(ys, dtype=float)
+    if not np.any(np.isfinite(y_arr)):
+        raise DiagramGenerationFailed("Expression evaluated to no finite values")
+
+    fig, ax = plt.subplots(figsize=(6.2, 4.0), dpi=160)
+    ax.plot(xs, y_arr, color="#111827", linewidth=2.0)
+    ax.axhline(0, color="#6b7280", linewidth=0.9)
+    ax.axvline(0, color="#6b7280", linewidth=0.9)
+    ax.grid(True, linestyle="--", linewidth=0.5, alpha=0.6)
+    ax.set_xlabel(params.get("xlabel", "x"))
+    ax.set_ylabel(params.get("ylabel", "y"))
+    ax.set_title(caption, fontsize=11)
+    fig.tight_layout()
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", bbox_inches="tight")
+    plt.close(fig)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return {
+        "mime_type": "image/png",
+        "data_b64": b64,
+        "caption": caption,
+        "model": "matplotlib",
+        "status": "ok",
+        "is_placeholder": False,
+    }
+
+
+def _render_molecule_rdkit(params, caption):
+    smiles = (params.get("smiles") or "").strip()
+    if not smiles:
+        raise DiagramGenerationFailed("Missing SMILES string")
+    try:
+        from rdkit import Chem
+        from rdkit.Chem.Draw import rdMolDraw2D
+    except ImportError as exc:
+        raise DiagramGenerationFailed("RDKit is not installed") from exc
+
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise DiagramGenerationFailed(f"Invalid SMILES: {smiles}")
+
+    drawer = rdMolDraw2D.MolDraw2DSVG(420, 280)
+    rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol)
+    drawer.FinishDrawing()
+    svg_text = drawer.GetDrawingText()
+    return _svg_to_asset(svg_text, caption, "rdkit-svg")
+
+
+def generate_diagram(description, timing_log=None, on_log=None):
+    """Route a diagram spec to SVG (FBD/circuit), Matplotlib (graphs), or RDKit (molecules)."""
+    t0 = time.monotonic()
+    kind, params, caption = _parse_diagram_spec(description)
+
+    try:
+        if kind == "fbd":
+            asset = _render_fbd_svg(params, caption)
+        elif kind == "circuit":
+            asset = _render_circuit_svg(params, caption)
+        elif kind == "molecule":
+            asset = _render_molecule_rdkit(params, caption)
+        else:
+            asset = _render_graph_matplotlib(params, caption)
+    except Exception as exc:
+        dt = time.monotonic() - t0
+        if timing_log is not None:
+            timing_log.append({
+                "phase": "diagram", "model": kind, "thinking": "none",
+                "status": "placeholder", "ttfb_s": None, "duration_s": round(dt, 2), "chars": 0,
+            })
+        _emit_log(on_log, f"[diagram] {kind} failed ({exc}), using placeholder")
+        return _missing_diagram_asset(caption, kind, str(exc))
+
+    dt = time.monotonic() - t0
+    if timing_log is not None:
+        timing_log.append({
+            "phase": "diagram", "model": asset["model"], "thinking": "none",
+            "status": "ok", "ttfb_s": round(dt, 2), "duration_s": round(dt, 2),
+            "chars": len(asset["data_b64"]),
+        })
+    _emit_log(on_log, f"[diagram] {asset['model']} ok ({dt:.2f}s)")
+    return asset
 
 
 # ==================================================
@@ -755,7 +1187,7 @@ def parse_exam(text):
 # ==================================================
 
 def _verify_group(config, group, draft_text, api_key, models, timing_log=None, on_log=None):
-    """Best-effort second AI pass; does not guarantee exam correctness."""
+    """Best-effort second AI pass; rejects if paper names, counts, or marks drift."""
     prompt = build_verify_prompt(config, group, draft_text)
     verify_thinking = _get_setting("THINKING_LEVEL", DEFAULT_THINKING_LEVEL)
     try:
@@ -776,6 +1208,12 @@ def _verify_group(config, group, draft_text, api_key, models, timing_log=None, o
         and all(
             _normalize_paper_name(new["name"]) == _normalize_paper_name(old["name"])
             and len(new["questions"]) == len(old["questions"])
+            and sum(q["marks"] or 0 for q in new["questions"])
+            == sum(q["marks"] or 0 for q in old["questions"])
+            and all(
+                q_new["marks"] == q_old["marks"]
+                for q_new, q_old in zip(new["questions"], old["questions"])
+            )
             for new, old in zip(checked, original)
         )
     )
@@ -813,7 +1251,7 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
 
     if generate_diagrams is None:
         generate_diagrams = _get_bool_setting("ENABLE_DIAGRAMS", True)
-    max_diagrams = max(0, int(_get_float_setting("MAX_DIAGRAMS_PER_EXAM", DEFAULT_MAX_DIAGRAMS_PER_EXAM)))
+    max_diagrams = _get_non_negative_int_setting("MAX_DIAGRAMS_PER_EXAM", DEFAULT_MAX_DIAGRAMS_PER_EXAM)
 
     requested = config["paper_structure"]
     groups = [requested[i:i + per_request] for i in range(0, len(requested), per_request)]
@@ -877,7 +1315,11 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
         if _normalize_paper_name(paper["name"]) not in generated_names
     ]
     if missing_papers:
-        _emit_log(on_log, f"[warn] missing requested papers: {', '.join(missing_papers)}")
+        _emit_log(on_log, f"[error] missing requested papers: {', '.join(missing_papers)}")
+        raise ExamGenerationError(
+            "The examination is incomplete because these requested papers were not generated: "
+            + ", ".join(missing_papers)
+        )
 
     if generate_diagrams and max_diagrams > 0:
         diagram_attempts = 0
@@ -887,12 +1329,7 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
                     if diagram_attempts >= max_diagrams:
                         break
                     diagram_attempts += 1
-                    img = generate_diagram(
-                        spec,
-                        api_key=api_key,
-                        timing_log=timing_log,
-                        on_log=on_log,
-                    )
+                    img = generate_diagram(spec, timing_log=timing_log, on_log=on_log)
                     if img:
                         q["images"].append(img)
                 if diagram_attempts >= max_diagrams:
