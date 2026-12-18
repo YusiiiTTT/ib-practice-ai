@@ -1,6 +1,7 @@
 
 import streamlit as st
 
+
 # ==================================================
 # 1. PAGE CONFIGURATION
 # ==================================================
@@ -18,10 +19,6 @@ st.set_page_config(
 # ==================================================
 
 TOPIC_DATA = {
-
-    # --------------------------------------------------
-    # MATHEMATICS AA
-    # --------------------------------------------------
 
     "Mathematics AA": [
 
@@ -124,10 +121,6 @@ TOPIC_DATA = {
         ]),
     ],
 
-    # --------------------------------------------------
-    # PHYSICS
-    # --------------------------------------------------
-
     "Physics": [
 
         ("A: Space, time and motion", [
@@ -169,10 +162,6 @@ TOPIC_DATA = {
             ("E.5", "Fusion and stars", False),
         ]),
     ],
-
-    # --------------------------------------------------
-    # CHEMISTRY
-    # --------------------------------------------------
 
     "Chemistry": [
 
@@ -220,25 +209,94 @@ TOPIC_DATA = {
 
 
 # ==================================================
-# 3. QUESTION TYPES
+# 3. IB PAPER STRUCTURES
 # ==================================================
 
-SCIENCE_QUESTION_TYPES = [
-    "Multiple-choice questions",
-    "Short-answer questions",
-    "Data analysis and interpretation",
-    "Structured questions",
-    "Extended-response questions",
-    "Calculation questions"
-]
+PAPER_STRUCTURE = {
 
-MATH_QUESTION_TYPES = [
-    "Short-answer problems",
-    "Extended-response problems",
-    "Mathematical reasoning and proofs",
-    "Application problems",
-    "Multi-step calculations"
-]
+    "Mathematics AA": [
+
+        {
+            "name": "Paper 1",
+            "title": "Non-calculator",
+            "description": (
+                "Questions completed without a graphical "
+                "display calculator (GDC)."
+            )
+        },
+
+        {
+            "name": "Paper 2",
+            "title": "Calculator",
+            "description": (
+                "Questions where graphical display calculator "
+                "use is permitted and appropriate."
+            )
+        }
+    ],
+
+    "Physics": [
+
+        {
+            "name": "Paper 1A",
+            "title": "Multiple choice",
+            "description": (
+                "Multiple-choice questions testing knowledge, "
+                "understanding and application."
+            )
+        },
+
+        {
+            "name": "Paper 1B",
+            "title": "Data-based and experimental",
+            "description": (
+                "Questions involving experimental methods, "
+                "data processing, graphs, uncertainties "
+                "and interpretation."
+            )
+        },
+
+        {
+            "name": "Paper 2",
+            "title": "Structured responses",
+            "description": (
+                "Short-answer questions, calculations, "
+                "explanations and extended-response questions."
+            )
+        }
+    ],
+
+    "Chemistry": [
+
+        {
+            "name": "Paper 1A",
+            "title": "Multiple choice",
+            "description": (
+                "Multiple-choice questions testing knowledge, "
+                "understanding and application."
+            )
+        },
+
+        {
+            "name": "Paper 1B",
+            "title": "Data-based and experimental",
+            "description": (
+                "Questions involving experimental methods, "
+                "data processing, graphs, uncertainties "
+                "and interpretation."
+            )
+        },
+
+        {
+            "name": "Paper 2",
+            "title": "Structured responses",
+            "description": (
+                "Short-answer questions, calculations, "
+                "explanations and extended-response questions."
+            )
+        }
+    ]
+}
 
 
 # ==================================================
@@ -246,7 +304,6 @@ MATH_QUESTION_TYPES = [
 # ==================================================
 
 def update_subtopics(parent_key, child_keys):
-    """Select or deselect every subtopic."""
 
     selected = st.session_state[parent_key]
 
@@ -255,60 +312,108 @@ def update_subtopics(parent_key, child_keys):
 
 
 def update_parent(parent_key, child_keys):
-    """Update the parent checkbox based on its children."""
 
     st.session_state[parent_key] = all(
-        st.session_state[key] for key in child_keys
+        st.session_state[key]
+        for key in child_keys
     )
 
 
 # ==================================================
-# 5. HEADER
+# 5. HELPER FUNCTIONS
+# ==================================================
+
+def count_selected_topics(selected_topics):
+
+    return sum(
+        len(subtopics)
+        for subtopics in selected_topics.values()
+    )
+
+
+def build_exam_config(
+    subject,
+    level,
+    selected_topics,
+    difficulty,
+    selected_papers,
+    additional_requirements
+):
+
+    return {
+
+        "subject": subject,
+
+        "level": level,
+
+        "topics": selected_topics,
+
+        "difficulty": difficulty,
+
+        "paper_structure": selected_papers,
+
+        "additional_requirements": additional_requirements
+    }
+
+
+# ==================================================
+# 6. HEADER
 # ==================================================
 
 st.title("📚 IB Practice AI")
 
 st.write(
-    "An AI-powered platform that generates original "
-    "IB-style practice examinations for Mathematics AA, "
-    "Physics, and Chemistry, and evaluates your answers."
+    "Generate original IB-style practice examinations "
+    "for Mathematics AA, Physics and Chemistry."
+)
+
+st.caption(
+    "Select your syllabus coverage, customize your preferences "
+    "and prepare for your next assessment."
 )
 
 st.divider()
 
 
 # ==================================================
-# 6. SUBJECT AND LEVEL SELECTION
+# 7. SUBJECT AND LEVEL SELECTION
 # ==================================================
 
-st.header("Create a Practice Examination")
+st.header("Create a practice examination")
 
 col1, col2 = st.columns(2)
 
 with col1:
 
     subject = st.selectbox(
-        "1. Select your subject",
-        ["Mathematics AA", "Physics", "Chemistry"]
+        "Subject",
+        [
+            "Mathematics AA",
+            "Physics",
+            "Chemistry"
+        ]
     )
 
 with col2:
 
     level = st.selectbox(
-        "2. Select your level",
+        "Level",
         ["SL", "HL"]
     )
 
 
+st.divider()
+
+
 # ==================================================
-# 7. TOPIC AND SUBTOPIC SELECTION
+# 8. TOPIC AND SUBTOPIC SELECTION
 # ==================================================
 
-st.subheader("3. Select your topics")
+st.subheader("1. Select your topics")
 
 st.caption(
-    "Select an entire topic to include all its subtopics, "
-    "or expand it to choose individual subtopics."
+    "Select an entire topic or expand it to choose "
+    "individual subtopics."
 )
 
 selected_topics = {}
@@ -317,23 +422,23 @@ for topic_index, (topic_name, subtopics) in enumerate(
     TOPIC_DATA[subject]
 ):
 
-    # Filter out HL-only subtopics for SL students
+    # Hide HL-only content for SL students.
 
     available_subtopics = [
         item for item in subtopics
         if level == "HL" or not item[2]
     ]
 
-    # Unique keys for every checkbox
-
-    parent_key = f"parent_{subject}_{level}_{topic_index}"
+    parent_key = (
+        f"parent_{subject}_{level}_{topic_index}"
+    )
 
     child_keys = [
         f"child_{subject}_{level}_{topic_index}_{code}"
         for code, name, hl_only in available_subtopics
     ]
 
-    # Initialize checkbox states
+    # Initialize checkbox states.
 
     if parent_key not in st.session_state:
         st.session_state[parent_key] = False
@@ -343,38 +448,40 @@ for topic_index, (topic_name, subtopics) in enumerate(
         if key not in st.session_state:
             st.session_state[key] = False
 
-    # Main topic checkbox
+    # Display topic and subtopics.
 
-    st.checkbox(
-        topic_name,
-        key=parent_key,
-        on_change=update_subtopics,
-        args=(parent_key, child_keys)
-    )
+    with st.container(border=True):
 
-    # Expandable subtopic list
+        st.checkbox(
+            topic_name,
+            key=parent_key,
+            on_change=update_subtopics,
+            args=(parent_key, child_keys)
+        )
 
-    with st.expander(
-        f"View subtopics ({len(available_subtopics)})"
-    ):
-
-        for (code, name, hl_only), child_key in zip(
-            available_subtopics, child_keys
+        with st.expander(
+            f"View subtopics ({len(available_subtopics)})"
         ):
 
-            st.checkbox(
-                f"{code} — {name}",
-                key=child_key,
-                on_change=update_parent,
-                args=(parent_key, child_keys)
-            )
+            for (code, name, hl_only), child_key in zip(
+                available_subtopics,
+                child_keys
+            ):
 
-    # Collect selected subtopics
+                st.checkbox(
+                    f"{code} — {name}",
+                    key=child_key,
+                    on_change=update_parent,
+                    args=(parent_key, child_keys)
+                )
+
+    # Collect selected subtopics.
 
     chosen = []
 
     for (code, name, hl_only), key in zip(
-        available_subtopics, child_keys
+        available_subtopics,
+        child_keys
     ):
 
         if st.session_state[key]:
@@ -388,18 +495,29 @@ for topic_index, (topic_name, subtopics) in enumerate(
         selected_topics[topic_name] = chosen
 
 
+topic_count = count_selected_topics(selected_topics)
+
+st.caption(
+    f"Selected subtopics: {topic_count}"
+)
+
+
 st.divider()
 
 
 # ==================================================
-# 8. DIFFICULTY
+# 9. DIFFICULTY
 # ==================================================
 
-st.subheader("4. Select difficulty")
+st.subheader("2. Examination difficulty")
 
 difficulty = st.select_slider(
     "How challenging should the examination be?",
-    options=["Easy", "Medium", "Hard"],
+    options=[
+        "Easy",
+        "Medium",
+        "Hard"
+    ],
     value="Medium"
 )
 
@@ -408,137 +526,75 @@ st.divider()
 
 
 # ==================================================
-# 9. EXAMINATION FORMAT
+# 10. EXAMINATION PAPER STRUCTURE
 # ==================================================
 
-st.subheader("5. Examination format")
+st.subheader("3. Examination structure")
 
-exam_mode = st.radio(
-    "Choose your examination mode",
-    ["Standard IB-style", "Custom examination"],
-    horizontal=True
+st.caption(
+    "Choose which paper sections you want to include "
+    "in your practice examination."
 )
 
+selected_papers = []
 
-# Default settings
+for paper_index, paper in enumerate(PAPER_STRUCTURE[subject]):
 
-question_types = []
+    paper_key = f"paper_{subject}_{paper_index}"
 
-calculator_mode = "Automatically determined"
+    # Select all papers by default.
 
-question_count = None
+    if paper_key not in st.session_state:
+        st.session_state[paper_key] = True
 
+    with st.container(border=True):
 
-# --------------------------------------------------
-# STANDARD IB-STYLE
-# --------------------------------------------------
-
-if exam_mode == "Standard IB-style":
-
-    st.info(
-        "The AI will determine the appropriate number of "
-        "questions, question types, mark allocation, and "
-        "estimated completion time based on your selected "
-        "subject, level, and topics."
-    )
-
-    if subject == "Mathematics AA":
-
-        st.write(
-            "**Mathematics AA:** No multiple-choice questions. "
-            "The examination will contain a mixture of "
-            "short-answer and extended-response problems, "
-            "with calculator requirements determined by "
-            "the selected topics."
+        st.checkbox(
+            f"{paper['name']} — {paper['title']}",
+            key=paper_key
         )
 
-    else:
+        st.caption(paper["description"])
 
-        st.write(
-            "**Sciences:** The examination will contain "
-            "a balanced mixture of multiple-choice, "
-            "data-analysis, structured, calculation, "
-            "and extended-response questions, as appropriate."
-        )
+    if st.session_state[paper_key]:
+
+        selected_papers.append(paper)
 
 
-# --------------------------------------------------
-# CUSTOM EXAMINATION
-# --------------------------------------------------
-
-else:
-
-    st.info(
-        "Customize the examination to focus on specific "
-        "question types and requirements."
-    )
-
-    question_count = st.number_input(
-        "Number of questions",
-        min_value=1,
-        max_value=50,
-        value=10,
-        step=1
-    )
-
-    st.write("**Question types**")
-
-    if subject == "Mathematics AA":
-
-        question_types = st.multiselect(
-            "Select the question types you want",
-            MATH_QUESTION_TYPES,
-            default=[
-                "Short-answer problems",
-                "Extended-response problems"
-            ]
-        )
-
-        calculator_mode = st.radio(
-            "Calculator requirements",
-            [
-                "Automatically determined",
-                "Calculator questions only",
-                "Non-calculator questions only",
-                "A mixture of both"
-            ]
-        )
-
-    else:
-
-        question_types = st.multiselect(
-            "Select the question types you want",
-            SCIENCE_QUESTION_TYPES,
-            default=[
-                "Multiple-choice questions",
-                "Data analysis and interpretation",
-                "Structured questions",
-                "Calculation questions"
-            ]
-        )
-
-
-st.divider()
-
+st.info(
+    "The AI will determine the number of questions, "
+    "mark allocations, question distribution and "
+    "estimated completion time based on your selected "
+    "topics, papers and difficulty."
+)
 
 # ==================================================
-# 10. ADDITIONAL REQUIREMENTS
+# 11. ADDITIONAL REQUIREMENTS
 # ==================================================
 
-st.subheader("6. Additional requirements (optional)")
+st.subheader("4. Additional requirements (optional)")
+
+st.caption(
+    "Leave this blank for a standard examination. "
+    "The AI will consider any additional instructions "
+    "when generating your questions."
+)
 
 additional_requirements = st.text_area(
-    "Do you have any other preferences?",
+
+    "What would you like the AI to consider?",
 
     placeholder=(
         "Examples:\n"
-        "- Focus more on difficult questions.\n"
-        "- Include questions involving experiments.\n"
-        "- Avoid questions involving a particular subtopic.\n"
-        "- Include more mathematical derivations."
+        "- Include more experimental questions in Paper 1B.\n"
+        "- Make Paper 1A consist entirely of difficult MCQs.\n"
+        "- Include more challenging calculations.\n"
+        "- Focus on experimental uncertainties.\n"
+        "- Include more extended-response questions.\n"
+        "- Make the examination particularly challenging."
     ),
 
-    height=120
+    height=140
 )
 
 
@@ -546,65 +602,171 @@ st.divider()
 
 
 # ==================================================
-# 11. GENERATE EXAMINATION
+# 12. REVIEW EXAMINATION
 # ==================================================
 
-st.subheader("Ready to begin?")
+st.subheader("5. Review your examination")
 
 st.write(
-    "Review your selections and generate your "
-    "personalized practice examination."
+    "Check your selections before confirming "
+    "your examination."
 )
 
 
 if st.button(
-    "Generate Practice Examination",
+    "Review examination",
     type="primary",
     use_container_width=True
 ):
 
     if not selected_topics:
 
-        st.error("Please select at least one topic.")
+        st.error(
+            "Please select at least one subtopic."
+        )
 
-    elif exam_mode == "Custom examination" and not question_types:
+    elif not selected_papers:
 
-        st.error("Please select at least one question type.")
+        st.error(
+            "Please select at least one examination paper."
+        )
 
     else:
 
-        # Store examination configuration
-
-        exam_config = {
-
-            "subject": subject,
-
-            "level": level,
-
-            "topics": selected_topics,
-
-            "difficulty": difficulty,
-
-            "exam_mode": exam_mode,
-
-            "question_count": question_count,
-
-            "question_types": question_types,
-
-            "calculator_mode": calculator_mode,
-
-            "additional_requirements": additional_requirements
-        }
-
-        st.success(
-            "Your examination configuration is ready!"
+        st.session_state["exam_review"] = build_exam_config(
+            subject,
+            level,
+            selected_topics,
+            difficulty,
+            selected_papers,
+            additional_requirements
         )
 
-        st.write("### Examination configuration")
+        st.session_state["exam_confirmed"] = False
 
-        st.json(exam_config)
 
-        st.info(
-            "The frontend is working! AI question generation "
-            "will be connected in a later development stage."
+# ==================================================
+# 13. EXAMINATION REVIEW SCREEN
+# ==================================================
+
+if "exam_review" in st.session_state:
+
+    config = st.session_state["exam_review"]
+
+    st.divider()
+
+    st.header("Examination overview")
+
+    with st.container(border=True):
+
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            st.metric(
+                "Subject",
+                config["subject"]
+            )
+
+        with col2:
+            st.metric(
+                "Level",
+                config["level"]
+            )
+
+        with col3:
+            st.metric(
+                "Selected subtopics",
+                count_selected_topics(config["topics"])
+            )
+
+        st.divider()
+
+        st.write("**Difficulty**")
+        st.write(config["difficulty"])
+
+        st.write("**Selected syllabus coverage**")
+
+        for topic, subtopics in config["topics"].items():
+
+            with st.expander(
+                f"{topic} ({len(subtopics)} subtopics)"
+            ):
+
+                for subtopic in subtopics:
+
+                    st.write(
+                        f"- {subtopic['code']} — {subtopic['name']}"
+                    )
+
+        st.divider()
+
+        st.write("**Examination papers**")
+
+        for paper in config["paper_structure"]:
+
+            st.write(
+                f"- {paper['name']}: {paper['title']}"
+            )
+
+        if config["additional_requirements"]:
+
+            st.divider()
+
+            st.write("**Additional requirements**")
+
+            st.write(
+                config["additional_requirements"]
+            )
+
+    st.caption(
+        "The examination questions, marks and timings "
+        "will be determined during AI generation."
+    )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        if st.button(
+            "Edit settings",
+            use_container_width=True
+        ):
+
+            del st.session_state["exam_review"]
+
+            st.session_state["exam_confirmed"] = False
+
+            st.rerun()
+
+    with col2:
+
+        if st.button(
+            "Confirm examination",
+            type="primary",
+            use_container_width=True
+        ):
+
+            st.session_state["exam_confirmed"] = True
+
+
+# ==================================================
+# 14. CONFIRMATION
+# ==================================================
+
+if st.session_state.get("exam_confirmed", False):
+
+    st.success(
+        "Your examination configuration is confirmed!"
+    )
+
+    st.info(
+        "Your settings are ready. The next development "
+        "stage will connect the AI to generate the "
+        "actual examination questions and markscheme."
+    )
+
+    with st.expander("View configuration data"):
+
+        st.json(
+            st.session_state["exam_review"]
         )
