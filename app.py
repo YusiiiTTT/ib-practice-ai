@@ -365,6 +365,29 @@ def render_exam(exam, config):
 
     st.header("Your practice examination")
 
+    if exam.get("verified"):
+
+        st.caption(
+            "✅ The answers were double-checked by a second AI pass. "
+            "AI can still make mistakes, so check anything that "
+            "looks wrong."
+        )
+
+    elif exam.get("verify_requested"):
+
+        st.warning(
+            "The second check could not be completed (for example "
+            "because a usage limit was reached), so the answers were "
+            "not double-checked. Check the calculations yourself."
+        )
+
+    else:
+
+        st.caption(
+            "The answers were not double-checked. AI can make "
+            "mistakes, so check the calculations yourself."
+        )
+
     for paper in exam["papers"]:
 
         heading = paper["name"]
@@ -827,28 +850,50 @@ if st.session_state.get("exam_confirmed", False):
             st.session_state["exam_review"]
         )
 
+    verify_answers = st.checkbox(
+        "Double-check the answers with a second AI pass",
+        value=True,
+        help=(
+            "The AI re-solves every question and corrects the "
+            "markscheme. This makes calculations more accurate, but "
+            "it is slower and uses 2 requests from your daily limit "
+            "instead of 1."
+        )
+    )
+
     if st.button(
         "Generate examination",
         type="primary",
         use_container_width=True
     ):
 
-        with st.spinner(
-            "The AI is writing your examination. "
-            "This can take up to a minute..."
-        ):
+        progress_bar = st.progress(
+            0.0,
+            text="Starting..."
+        )
 
-            try:
+        def show_progress(fraction, message):
 
-                st.session_state["exam_result"] = generate_exam(
-                    st.session_state["exam_review"]
-                )
+            progress_bar.progress(
+                min(fraction, 1.0),
+                text=f"{message} (this can take a few minutes)"
+            )
 
-            except ExamGenerationError as error:
+        try:
 
-                st.session_state.pop("exam_result", None)
+            st.session_state["exam_result"] = generate_exam(
+                st.session_state["exam_review"],
+                on_progress=show_progress,
+                verify=verify_answers
+            )
 
-                st.error(str(error))
+        except ExamGenerationError as error:
+
+            st.session_state.pop("exam_result", None)
+
+            st.error(str(error))
+
+        progress_bar.empty()
 
 
 # ==================================================
