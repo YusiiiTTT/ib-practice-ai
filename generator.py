@@ -155,7 +155,8 @@ FORMAT_RULES = """FORMATTING RULES (the text is displayed by Streamlit, which re
 - Put every multiple-choice option on its own line, written A. ..., B. ...,
   C. ..., D. ..., with a blank line between the options.
 - Put each part of a multi-part question, such as (a), (b), (c), on its own
-  line with its marks at the end, for example [3].
+  line with its marks at the end, for example [3]. Do not split a subpart
+  sentence and its [marks] tag onto separate lines.
 - Put each step of a markscheme on its own line.
 - When a question genuinely needs a diagram, include ONE structured line
   inside the question text using one of these exact formats:
@@ -247,8 +248,9 @@ Requirements:
 - For multiple-choice questions, write the four options A to D inside the
   question text, and put the correct letter and a one-line reason in the
   markscheme.
-- Every question needs a full markscheme with the marks broken down. For
-  Mathematics use IB markscheme codes (M1, A1, R1, AG and so on).
+- Every question needs a full markscheme with the marks broken down, and the
+  sum of subpart marks MUST equal the question's === QUESTION: <marks> ===
+  header. For Mathematics use IB markscheme codes (M1, A1, R1, AG and so on).
 - ACCURACY: before writing each question, solve it yourself step by step
   and double-check every calculation (arithmetic, algebra, signs, units,
   significant figures). Only write the question once you are sure of the
@@ -655,7 +657,7 @@ def _render_fbd_svg(params, caption):
     rad = math.radians(slope_deg)
     svg = ET.Element(
         "svg",
-        {"xmlns": "http://www.w3.org/2000/svg", "viewBox": "0 0 460 300", "width": "460", "height": "300"},
+        {"xmlns": "http://www.w3.org/2000/svg", "viewBox": "0 0 500 320", "width": "500", "height": "320"},
     )
     defs = ET.SubElement(svg, "defs")
     marker = ET.SubElement(
@@ -672,12 +674,12 @@ def _render_fbd_svg(params, caption):
         },
     )
     ET.SubElement(marker, "path", {"d": "M 0 1 L 10 5 L 0 9 z", "fill": "#111827"})
-    ET.SubElement(svg, "rect", {"x": "0", "y": "0", "width": "460", "height": "300", "fill": "#ffffff"})
+    ET.SubElement(svg, "rect", {"x": "0", "y": "0", "width": "500", "height": "320", "fill": "#ffffff"})
 
-    cx, cy = 230.0, 150.0
+    cx, cy = 250.0, 162.0
     if abs(slope_deg) > 0.5:
-        dx = 160.0 * math.cos(rad)
-        dy = 160.0 * math.sin(rad)
+        dx = 175.0 * math.cos(rad)
+        dy = 175.0 * math.sin(rad)
         ET.SubElement(
             svg,
             "line",
@@ -696,16 +698,16 @@ def _render_fbd_svg(params, caption):
 
     forces_raw = params.get("forces", "W:down:mg:1.0,N:up_perp:N:1.0")
     direction_map = {
-        "down": (0.0, 1.0, 8, 16),
-        "up": (0.0, -1.0, 8, -8),
-        "left": (-1.0, 0.0, -34, -8),
-        "right": (1.0, 0.0, 8, -8),
-        "up_perp": (math.sin(rad), -math.cos(rad), 8, -8),
-        "down_perp": (-math.sin(rad), math.cos(rad), 8, 16),
-        "up_slope": (-math.cos(rad), -math.sin(rad), -36, -8),
-        "left_slope": (-math.cos(rad), -math.sin(rad), -36, -8),
-        "down_slope": (math.cos(rad), math.sin(rad), 8, 16),
-        "right_slope": (math.cos(rad), math.sin(rad), 8, 16),
+        "down": (0.0, 1.0, 10, 18),
+        "up": (0.0, -1.0, 10, -10),
+        "left": (-1.0, 0.0, -40, -8),
+        "right": (1.0, 0.0, 12, -6),
+        "up_perp": (math.sin(rad), -math.cos(rad), 12, -10),
+        "down_perp": (-math.sin(rad), math.cos(rad), 12, 18),
+        "up_slope": (-math.cos(rad), -math.sin(rad), -42, -10),
+        "left_slope": (-math.cos(rad), -math.sin(rad), -42, -10),
+        "down_slope": (math.cos(rad), math.sin(rad), 12, 18),
+        "right_slope": (math.cos(rad), math.sin(rad), 12, 18),
     }
 
     parsed_forces = []
@@ -823,13 +825,11 @@ def _render_circuit_svg(params, caption):
     ET.SubElement(svg, "rect", {"x": "0", "y": "0", "width": "540", "height": "300", "fill": "#ffffff"})
 
     left, right, top, bottom = 75, 470, 65, 240
-    # Outer loop wires
     ET.SubElement(svg, "line", {"x1": str(left), "y1": str(top), "x2": str(right), "y2": str(top), "stroke": "#111827", "stroke-width": "2.0"})
     ET.SubElement(svg, "line", {"x1": str(left), "y1": str(bottom), "x2": str(right), "y2": str(bottom), "stroke": "#111827", "stroke-width": "2.0"})
     ET.SubElement(svg, "line", {"x1": str(left), "y1": str(top), "x2": str(left), "y2": str(bottom), "stroke": "#111827", "stroke-width": "2.0"})
     ET.SubElement(svg, "line", {"x1": str(right), "y1": str(top), "x2": str(right), "y2": str(bottom), "stroke": "#111827", "stroke-width": "2.0"})
 
-    # Source cell plates on left branch
     mid_y = (top + bottom) // 2
     ET.SubElement(svg, "rect", {"x": str(left - 18), "y": str(mid_y - 18), "width": "36", "height": "36", "fill": "#ffffff"})
     ET.SubElement(svg, "line", {"x1": str(left - 18), "y1": str(mid_y - 9), "x2": str(left + 18), "y2": str(mid_y - 9), "stroke": "#111827", "stroke-width": "3.2"})
@@ -837,14 +837,12 @@ def _render_circuit_svg(params, caption):
     src_txt = ET.SubElement(svg, "text", {"x": "16", "y": str(mid_y + 5), "font-family": "Arial, sans-serif", "font-size": "13", "font-weight": "bold", "fill": "#111827"})
     src_txt.text = source
 
-    # Series components across top
     if comps:
         xs = [left + (right - left) * (i + 1) / (len(comps) + 1) for i in range(len(comps))]
         for x, comp in zip(xs, comps):
             ET.SubElement(svg, "rect", {"x": f"{x - 32:.1f}", "y": f"{top - 16:.1f}", "width": "64", "height": "32", "fill": "#ffffff"})
             _render_circuit_component(svg, comp, x, top, horizontal=True)
 
-    # Parallel branches on right side if specified
     if parallel_comps:
         p_left, p_right = 330, 470
         n_branches = len(parallel_comps)
@@ -1032,6 +1030,7 @@ _LATEX_TABLE = re.compile(
 )
 _OPTION = re.compile(r"^\s*\(?[A-D][\.\)]\s+\S")
 _PART = re.compile(r"^\s*\((?:[a-h]|i{1,3}|iv|v|vi{1,3})\)\s+\S")
+_STANDALONE_MARKS = re.compile(r"^\s*\[(\d+)\]\s*$")
 _ALL_OPTIONS_ON_ONE_LINE = re.compile(r"^\s*\(?A[\.\)]\s.+\s\(?B[\.\)]\s.+\s\(?C[\.\)]\s.+\s\(?D[\.\)]\s")
 _SPLIT_OPTIONS = re.compile(r"[ \t]+(?=\(?[B-D][\.\)]\s)")
 _SPLIT_PARTS = re.compile(r"(?<=[\]\.\?:])[ \t]+(?=\((?:[b-h]|ii|iii|iv|v|vi{1,3})\)\s)")
@@ -1039,6 +1038,7 @@ _MARKER = re.compile(r"^===\s*(PAPER|QUESTION|MARKSCHEME)\s*(?::\s*(.*?))?\s*===
 _DIAGRAM_TAG = re.compile(r"===\s*DIAGRAM\s*:\s*(.*?)\s*===")
 _MCQ_BLOCK = re.compile(r"(?m)^A\.\s+.+\n+B\.\s+.+\n+C\.\s+.+\n+D\.\s+.+")
 _SUBPART_BLOCK = re.compile(r"(?m)^\([a-z]\)\s+")
+_SUBPART_MARKS_RE = re.compile(r"(?m)^\s*\((?:[a-z]|i{1,3}|iv|v|vi{1,3})\)\s+.*?\[(\d+)\]\s*$")
 
 
 def _normalize_paper_name(name):
@@ -1090,6 +1090,15 @@ def _put_items_on_own_lines(text):
             lines.append(raw)
             previous_was_item = False
             continue
+        m_marks = _STANDALONE_MARKS.match(raw)
+        if m_marks and lines:
+            # Attach stray [n] line onto the previous non-empty line (e.g., a split subpart)
+            idx = len(lines) - 1
+            while idx >= 0 and not lines[idx].strip():
+                idx -= 1
+            if idx >= 0 and not lines[idx].lstrip().startswith("|"):
+                lines[idx] = f"{lines[idx].rstrip()} [{m_marks.group(1)}]"
+                continue
         pieces = [raw]
         if _ALL_OPTIONS_ON_ONE_LINE.match(raw):
             pieces = _SPLIT_OPTIONS.split(raw)
@@ -1126,6 +1135,23 @@ def clean_text(text):
 def _to_int(text):
     match = re.search(r"\d+", text or "")
     return int(match.group()) if match else None
+
+
+def compute_mark_warnings(papers):
+    """Return human-readable warnings when subpart marks disagree with a question's header marks."""
+    warnings = []
+    for paper in papers or []:
+        for q_num, q in enumerate(paper.get("questions") or [], start=1):
+            header_marks = q.get("marks")
+            if not header_marks:
+                continue
+            subpart_marks = [int(m) for m in _SUBPART_MARKS_RE.findall(q.get("question") or "")]
+            if subpart_marks and sum(subpart_marks) != header_marks:
+                warnings.append(
+                    f"{paper['name']} Q{q_num}: header is [{header_marks}] marks, "
+                    f"but subparts sum to [{sum(subpart_marks)}]."
+                )
+    return warnings
 
 
 def parse_exam(text):
@@ -1321,6 +1347,10 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
             + ", ".join(missing_papers)
         )
 
+    mark_warnings = compute_mark_warnings(all_papers)
+    for warn in mark_warnings:
+        _emit_log(on_log, f"[warn] {warn}")
+
     if generate_diagrams and max_diagrams > 0:
         diagram_attempts = 0
         for paper in all_papers:
@@ -1349,6 +1379,7 @@ def generate_exam(config, on_progress=None, verify=False, on_log=None, generate_
         "verify_requested": verify,
         "verified": verify and everything_verified,
         "missing_papers": missing_papers,
+        "mark_warnings": mark_warnings,
         "total_s": total_s,
         "timings": timing_log,
     }
