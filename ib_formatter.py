@@ -53,7 +53,23 @@ _STRUCTURAL = re.compile(
     re.IGNORECASE,
 )
 
-_ENDS_SENTENCE = re.compile(r"[\.\?\!:;\]]\s*$")
+_ENDS_SENTENCE = re.compile(
+    r"(?:[\.\?\!:;\]]|\(\d{1,2}\s*marks?\))\s*$", re.IGNORECASE
+)
+
+# Page numbers copied from a PDF: "1/9", "Page 2 of 9"
+_PAGE_NUMBER = re.compile(
+    r"^\s*(?:\d{1,3}\s*/\s*\d{1,3}|page\s+\d{1,3}(?:\s+of\s+\d{1,3})?)\s*$",
+    re.IGNORECASE,
+)
+_LONE_MARKS = re.compile(r"^\s*\[\d{1,2}\]\s*$")
+
+# Lines that end the questions (section headings, the mark scheme)
+_SECTION_HEADING = re.compile(r"^\s*section\s+[A-Z]\b", re.IGNORECASE)
+_MARKSCHEME_HEADING = re.compile(
+    r"^\s*(?:mark\s*scheme|markscheme|answer\s+key|answers)\s*:?\s*$",
+    re.IGNORECASE,
+)
 
 
 def reflow_lines(text):
@@ -93,8 +109,23 @@ def prepare_text(text, reflow=False):
     """Tidy newlines and spaces. Never changes any words."""
 
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = text.replace("\u00a0", " ").replace("\t", "    ")
-    text = "\n".join(line.rstrip() for line in text.split("\n"))
+    text = text.replace("\u00a0", " ").replace("\t", "    ").replace("\x0c", "\n")
+    lines = [line.rstrip() for line in text.split("\n")]
+
+    # Page numbers are not part of any question.
+    lines = [line for line in lines if not _PAGE_NUMBER.match(line)]
+
+    # A "[2]" that wrapped onto its own line belongs to the line above it.
+    joined = []
+    for line in lines:
+        if _LONE_MARKS.match(line):
+            while joined and not joined[-1].strip():
+                joined.pop()
+            if joined:
+                joined[-1] = joined[-1] + " " + line.strip()
+                continue
+        joined.append(line)
+    text = "\n".join(joined)
 
     if reflow:
         text = reflow_lines(text)
@@ -164,6 +195,12 @@ def split_by_numbering(lines):
             if position + 1 < len(best)
             else len(lines) - 1
         )
+
+        # Stop at a section heading or at the mark scheme.
+        for index in range(start + 1, end + 1):
+            if _SECTION_HEADING.match(lines[index]) or _MARKSCHEME_HEADING.match(lines[index]):
+                end = index - 1
+                break
 
         # Do not swallow "End of paper" and blank lines into the last one.
         while end > start and (
@@ -519,6 +556,19 @@ def format_paper(
             "No questions were found. Questions should start with a number "
             "such as 1. or Question 1, or turn on the AI option."
         )
+
+    # Questions stop at a section heading or the mark scheme (AI or not).
+    trimmed = []
+    for start, end, ai_marks in ranges:
+        for index in range(start + 1, end + 1):
+            if (_SECTION_HEADING.match(lines[index])
+                    or _MARKSCHEME_HEADING.match(lines[index])):
+                end = index - 1
+                break
+        while end > start and not lines[end].strip():
+            end -= 1
+        trimmed.append((start, end, ai_marks))
+    ranges = trimmed
 
     questions = []
     covered = set()
