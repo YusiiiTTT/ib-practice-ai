@@ -197,6 +197,15 @@ def _validate_classification(data, lines):
     all_markscheme_ranges = []
 
     for paper_data in data["papers"]:
+        if not isinstance(paper_data, dict):
+            raise ValueError("A paper entry was invalid.")
+
+        if not isinstance(paper_data.get("questions", []), list):
+            raise ValueError("A paper's questions must be a list.")
+
+        if not isinstance(paper_data.get("markscheme", []), list):
+            raise ValueError("A paper's markscheme must be a list.")
+
         for item in paper_data.get("questions", []):
             all_question_ranges.append(_validate_range(item, len(lines)))
 
@@ -375,7 +384,7 @@ def _fallback_classification(lines):
     )
 
     question_start = re.compile(
-        r"^\s*(?:Question\s+)?(\d{1,3})[.)]\s+\S",
+        r"^\s*(?:(?:Question|Q)\s*)?(\d{1,3})[.):]?\s+\S",
         re.I,
     )
 
