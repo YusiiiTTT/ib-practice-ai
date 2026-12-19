@@ -15,7 +15,9 @@ import re
 
 
 
-_MCQ_CHECK = re.compile(r"(?m)^A\.\s+.+\n+B\.\s+.+\n+C\.\s+.+\n+D\.\s+.+")
+_MCQ_CHECK = re.compile(
+    r"(?m)^\s*A[.)]\s+.+\n\s*B[.)]\s+.+\n\s*C[.)]\s+.+\n\s*D[.)]\s+.+"
+)
 _PART_LINE = re.compile(
     r"^\s*(\((?:[a-z]|i{1,3}|iv|v|vi{1,3})\)(?:\s+\((?:i{1,3}|iv|v|vi{1,3})\))?)\s+(.*)$"
 )
@@ -64,7 +66,7 @@ def _render_question_body_html(q_text, is_mcq=False, marks=None, images=None):
         in_options = False
         for line in lines:
             stripped = line.strip()
-            if re.match(r"^[A-D]\.\s+", stripped):
+            if re.match(r"^[A-D][.)]\s+", stripped):
                 in_options = True
             if in_options:
                 if stripped:
@@ -80,7 +82,7 @@ def _render_question_body_html(q_text, is_mcq=False, marks=None, images=None):
         if option_lines:
             out.append('<table class="mcq-options">')
             for opt in option_lines:
-                m = re.match(r"^([A-D]\.)\s*(.*)$", opt)
+                m = re.match(r"^([A-D][.)])\s*(.*)$", opt)
                 if m:
                     out.append(
                         f'<tr><td class="opt-label">{m.group(1)}</td>'
@@ -825,6 +827,7 @@ def formatter_questions_to_ib_html(exam, config):
         question_blocks = []
 
         for number, question in enumerate(questions, start=1):
+            question_id = str(question.get("id") or number)
             q_text = question.get("question", "")
             marks = question.get("marks")
             q_is_mcq = is_mcq or bool(_MCQ_CHECK.search(q_text))
@@ -844,7 +847,7 @@ def formatter_questions_to_ib_html(exam, config):
 
             question_blocks.append(f"""
             <div class="question-block">
-              <div class="q-num">{number}.</div>
+              <div class="q-num">{html.escape(question_id)}.</div>
               <div class="q-content">{body}</div>
               {marks_html}
             </div>
@@ -874,25 +877,79 @@ def formatter_questions_to_ib_html(exam, config):
     return "\n".join(output)
 
 
+
 def _markscheme_text_to_html(text):
-    """Escape source markscheme text while retaining simple line breaks."""
+    """Render source markscheme text while preserving tables and bullets."""
 
     lines = str(text or "").splitlines()
     rendered = []
+    i = 0
 
-    for line in lines:
-        if not line.strip():
+    def is_table_separator(line):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        return bool(cells) and all(
+            re.fullmatch(r":?-{3,}:?", cell) for cell in cells
+        )
+
+    def render_table_row(line, tag="td"):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        return (
+            f"<tr>{''.join(f'<{tag}>{_md_inline_to_html(cell)}</{tag}>' for cell in cells)}</tr>"
+        )
+
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+
+        if not stripped:
+            i += 1
             continue
 
-        safe = _md_inline_to_html(line.strip())
+        # Markdown-style table.
+        if (
+            stripped.startswith("|")
+            and i + 1 < len(lines)
+            and lines[i + 1].strip().startswith("|")
+            and is_table_separator(lines[i + 1])
+        ):
+            table = ['<table class="ib-table"><thead>']
+            table.append(render_table_row(stripped, "th"))
+            table.append("</thead><tbody>")
 
-        # Keep simple bullet lists readable.
+            i += 2
+
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                table.append(render_table_row(lines[i], "td"))
+                i += 1
+
+            table.append("</tbody></table>")
+            rendered.append("".join(table))
+            continue
+
+        # Bullet lists.
         if re.match(r"^\s*[-•*]\s+", line):
-            safe = re.sub(r"^\s*[-•*]\s+", "• ", safe)
+            items = []
 
-        rendered.append(f"<p>{safe}</p>")
+            while i < len(lines) and re.match(
+                r"^\s*[-•*]\s+", lines[i]
+            ):
+                item = re.sub(r"^\s*[-•*]\s+", "", lines[i].strip())
+                items.append(
+                    f"<li>{_md_inline_to_html(item)}</li>"
+                )
+                i += 1
+
+            rendered.append("<ul>" + "".join(items) + "</ul>")
+            continue
+
+        # Ordinary text.
+        rendered.append(
+            f"<p>{_md_inline_to_html(stripped)}</p>"
+        )
+        i += 1
 
     return '<div class="ms-content">' + "".join(rendered) + "</div>"
+
 
 
 def formatter_markscheme_to_ib_html(exam, config):
