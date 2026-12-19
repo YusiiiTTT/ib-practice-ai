@@ -573,3 +573,421 @@ def exam_to_ib_html(exam, config, include_markscheme=True):
   {"".join(markscheme_html)}
 </body>
 </html>"""
+
+# ============================================================
+# TEXT FORMATTER EXPORTS
+# These functions are separate from exam_to_ib_html(), which
+# remains the export used by the practice-exam generator.
+# ============================================================
+
+def _formatter_document_start(title):
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{html.escape(title)}</title>
+<link rel="stylesheet"
+ href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+ onload="window.__mathReady=true;
+ renderMathInElement(document.body,
+ {{delimiters:[
+ {{left:'$$',right:'$$',display:true}},
+ {{left:'$',right:'$',display:false}}
+ ]}});
+ document.getElementById('math-status').textContent='Math ready';">
+</script>
+<style>
+@page {{ size:A4; margin:17mm 18mm 18mm 18mm; }}
+* {{ box-sizing:border-box; }}
+body {{
+ font-family:Arial,Helvetica,sans-serif;
+ font-size:10.5pt;
+ line-height:1.45;
+ color:#111;
+ background:#f1f2f4;
+ margin:0;
+ padding:16px;
+}}
+.print-bar {{
+ max-width:210mm;
+ margin:0 auto 12px;
+ display:flex;
+ justify-content:space-between;
+ align-items:center;
+ gap:12px;
+}}
+.print-bar button {{
+ border:0;
+ border-radius:4px;
+ background:#111827;
+ color:white;
+ padding:9px 16px;
+ cursor:pointer;
+}}
+.math-status {{ font-size:9pt; color:#444; }}
+.paper-page {{
+ max-width:210mm;
+ min-height:270mm;
+ margin:0 auto 16px;
+ padding:0;
+ background:white;
+ box-shadow:0 2px 8px rgba(0,0,0,.08);
+}}
+.paper-header {{
+ display:flex;
+ justify-content:space-between;
+ align-items:center;
+ border-bottom:1px solid #222;
+ padding-bottom:2.5mm;
+ margin-bottom:6mm;
+ font-size:10pt;
+ font-weight:bold;
+}}
+.paper-subtitle {{
+ font-size:9pt;
+ font-weight:normal;
+ color:#444;
+}}
+.paper-instructions {{
+ font-size:9.5pt;
+ margin:0 0 6mm;
+}}
+.question-block {{
+ display:flex;
+ gap:4mm;
+ margin:0 0 7mm;
+ page-break-inside:avoid;
+ break-inside:avoid;
+}}
+.q-num {{
+ min-width:7mm;
+ font-weight:bold;
+}}
+.q-content {{ flex:1; min-width:0; }}
+.q-marks {{
+ min-width:12mm;
+ text-align:right;
+ font-weight:bold;
+ white-space:nowrap;
+}}
+.q-stem,.q-text {{ margin:0 0 3mm; }}
+.mcq-options {{
+ border-collapse:collapse;
+ margin:2mm 0 2mm 2mm;
+ width:auto;
+}}
+.mcq-options td {{
+ padding:1.5mm 3mm 1.5mm 0;
+ vertical-align:top;
+}}
+.opt-label {{ font-weight:bold; width:8mm; }}
+.subpart {{ margin:3mm 0 4mm; }}
+.subpart-row {{
+ display:flex;
+ align-items:flex-start;
+ gap:3mm;
+ margin-bottom:2mm;
+}}
+.subpart-label {{ min-width:11mm; }}
+.subpart-text {{ flex:1; }}
+.part-marks {{
+ min-width:10mm;
+ text-align:right;
+ font-weight:bold;
+ white-space:nowrap;
+}}
+.answer-box {{
+ border:1px solid #222;
+ margin:2mm 0 4mm;
+ padding:2mm 3mm;
+}}
+.ans-line {{
+ height:7mm;
+ border-bottom:.5pt dotted #999;
+}}
+.ans-line:last-child {{ border-bottom:0; }}
+.ib-table {{
+ border-collapse:collapse;
+ margin:3mm 0;
+ font-size:9.5pt;
+ width:auto;
+ max-width:100%;
+}}
+.ib-table th,.ib-table td {{
+ border:1px solid #222;
+ padding:2mm 3mm;
+ text-align:left;
+}}
+.ib-table th {{ background:#f1f1f1; }}
+.ms-title {{
+ font-size:15pt;
+ margin:0 0 2mm;
+}}
+.ms-paper-subtitle {{
+ font-size:9pt;
+ color:#555;
+ margin-bottom:6mm;
+}}
+.ms-table {{
+ width:100%;
+ border-collapse:collapse;
+ table-layout:fixed;
+ font-size:9.5pt;
+}}
+.ms-table th,.ms-table td {{
+ border:1px solid #222;
+ padding:2.5mm;
+ vertical-align:top;
+ text-align:left;
+ overflow-wrap:anywhere;
+}}
+.ms-table th {{ background:#eee; }}
+.ms-question {{ width:16%; }}
+.ms-answers {{ width:44%; }}
+.ms-notes {{ width:28%; }}
+.ms-total {{ width:12%; text-align:center !important; }}
+.ms-content p {{ margin:0 0 2mm; }}
+.ms-content ul {{ margin:1mm 0 2mm; padding-left:5mm; }}
+.ms-content li {{ margin-bottom:1mm; }}
+.ms-content table {{
+ border-collapse:collapse;
+ margin:2mm 0;
+}}
+.ms-content td,.ms-content th {{
+ border:1px solid #777;
+ padding:1.5mm 2mm;
+}}
+@media print {{
+ body {{ background:white; padding:0; }}
+ .print-bar {{ display:none; }}
+ .paper-page {{
+  box-shadow:none;
+  margin:0;
+  min-height:0;
+ }}
+ .paper-page + .paper-page {{
+  page-break-before:always;
+  break-before:page;
+ }}
+ .question-block {{
+  page-break-inside:avoid;
+  break-inside:avoid;
+ }}
+}}
+</style>
+</head>
+<body>
+<div class="print-bar">
+ <span id="math-status" class="math-status">Preparing mathematical notation...</span>
+ <button onclick="
+  if(!window.__mathReady) {{
+   alert('Please wait for mathematical notation to finish rendering.');
+   return;
+  }}
+  window.print();
+ ">Print / Save as PDF</button>
+</div>
+"""
+
+def _formatter_document_end():
+    return "</body></html>"
+
+
+def _formatter_is_mcq(paper):
+    if paper.get("is_mcq"):
+        return True
+    name = str(paper.get("name", "")).lower()
+    title = str(paper.get("title", "")).lower()
+    return "1a" in name or "multiple choice" in title
+
+
+def formatter_questions_to_ib_html(exam, config):
+    """Export all questions together, with each paper starting on a new page."""
+
+    subject = config.get("subject", "Subject")
+    level = config.get("level", "SL")
+    level_name = "Higher level" if level == "HL" else "Standard level"
+
+    output = [
+        _formatter_document_start(
+            f"{subject} {level_name} — Question Paper"
+        )
+    ]
+
+    for paper in exam.get("papers", []):
+        name = str(paper.get("name") or "Paper")
+        title = str(paper.get("title") or "")
+        questions = paper.get("questions", [])
+        is_mcq = _formatter_is_mcq(paper)
+
+        question_blocks = []
+
+        for number, question in enumerate(questions, start=1):
+            q_text = question.get("question", "")
+            marks = question.get("marks")
+            q_is_mcq = is_mcq or bool(_MCQ_CHECK.search(q_text))
+
+            body = _render_question_body_html(
+                q_text,
+                is_mcq=q_is_mcq,
+                marks=marks,
+                images=question.get("images") or [],
+            )
+
+            marks_html = (
+                f'<div class="q-marks">[{int(marks)}]</div>'
+                if marks and not q_is_mcq
+                else ""
+            )
+
+            question_blocks.append(f"""
+            <div class="question-block">
+              <div class="q-num">{number}.</div>
+              <div class="q-content">{body}</div>
+              {marks_html}
+            </div>
+            """)
+
+        instructions = (
+            "Choose the best answer for each question."
+            if is_mcq
+            else "Answer all questions. Write your answers in the spaces provided."
+        )
+
+        output.append(f"""
+        <section class="paper-page">
+          <div class="paper-header">
+            <span>{html.escape(name)}</span>
+            <span class="paper-subtitle">
+              {html.escape(subject)} · {html.escape(level_name)}
+            </span>
+          </div>
+          {f'<p class="paper-instructions">{html.escape(title)}</p>' if title else ''}
+          <p class="paper-instructions">{instructions}</p>
+          {"".join(question_blocks)}
+        </section>
+        """)
+
+    output.append(_formatter_document_end())
+    return "\n".join(output)
+
+
+def _markscheme_text_to_html(text):
+    """Escape source markscheme text while retaining simple line breaks."""
+
+    lines = str(text or "").splitlines()
+    rendered = []
+
+    for line in lines:
+        if not line.strip():
+            continue
+
+        safe = _md_inline_to_html(line.strip())
+
+        # Keep simple bullet lists readable.
+        if re.match(r"^\s*[-•*]\s+", line):
+            safe = re.sub(r"^\s*[-•*]\s+", "• ", safe)
+
+        rendered.append(f"<p>{safe}</p>")
+
+    return '<div class="ms-content">' + "".join(rendered) + "</div>"
+
+
+def formatter_markscheme_to_ib_html(exam, config):
+    """Export only markscheme text supplied by the user."""
+
+    subject = config.get("subject", "Subject")
+    level = config.get("level", "SL")
+    level_name = "Higher level" if level == "HL" else "Standard level"
+
+    output = [
+        _formatter_document_start(
+            f"{subject} {level_name} — Markscheme"
+        )
+    ]
+
+    for paper in exam.get("papers", []):
+        name = str(paper.get("name") or "Paper")
+        entries = paper.get("markscheme_entries", [])
+
+        # Compatibility: if entries are not available, use markscheme
+        # text already attached to the questions.
+        if not entries:
+            entries = [
+                {
+                    "question_id": question.get("id", str(i)),
+                    "text": question.get("markscheme", ""),
+                }
+                for i, question in enumerate(
+                    paper.get("questions", []), start=1
+                )
+                if question.get("markscheme", "").strip()
+            ]
+
+        rows = []
+
+        for entry in entries:
+            qid = str(entry.get("question_id") or "—")
+            text = entry.get("text", "")
+
+            matching_question = next(
+                (
+                    q for q in paper.get("questions", [])
+                    if str(q.get("id")) == qid
+                ),
+                None,
+            )
+            marks = (
+                matching_question.get("marks")
+                if matching_question else None
+            )
+
+            total = f"[{marks}]" if marks else ""
+
+            rows.append(f"""
+            <tr>
+              <td class="ms-question">Question {html.escape(qid)}</td>
+              <td class="ms-answers">{_markscheme_text_to_html(text)}</td>
+              <td class="ms-notes"></td>
+              <td class="ms-total">{html.escape(total)}</td>
+            </tr>
+            """)
+
+        if not rows:
+            rows.append("""
+            <tr>
+              <td colspan="4">
+                No markscheme text was supplied for this paper.
+              </td>
+            </tr>
+            """)
+
+        output.append(f"""
+        <section class="paper-page">
+          <div class="paper-header">
+            <span>Markscheme</span>
+            <span class="paper-subtitle">
+              {html.escape(subject)} · {html.escape(level_name)}
+            </span>
+          </div>
+          <h1 class="ms-title">{html.escape(name)}</h1>
+          <table class="ms-table">
+            <thead>
+              <tr>
+                <th class="ms-question">Question</th>
+                <th class="ms-answers">Answers</th>
+                <th class="ms-notes">Notes</th>
+                <th class="ms-total">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {"".join(rows)}
+            </tbody>
+          </table>
+        </section>
+        """)
+
+    output.append(_formatter_document_end())
+    return "\n".join(output)

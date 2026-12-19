@@ -1,276 +1,278 @@
 """
-formatter_page.py
+Streamlit interface for the multi-paper IB text formatter.
 
-The Streamlit page for the IB paper formatter: paste questions in, get a
-print-ready IB-style paper out. The logic lives in ib_formatter.py and the
-HTML in ib_export.py. This file only draws the page.
+Users paste questions and markschemes together.
+The formatter separates them into two independent documents.
 """
 
-import copy
 import re
 
-import pandas as pd
 import streamlit as st
 
 from generator import ExamGenerationError
-from ib_export import exam_to_ib_html
-from ib_formatter import format_paper
+from ib_formatter import format_pasted_exam
+from ib_export import (
+    formatter_questions_to_ib_html,
+    formatter_markscheme_to_ib_html,
+)
 
 
-EXAMPLE = """1. Which quantity is a vector?
-A) Speed
-B) Distance
-C) Displacement
-D) Time
-
-2. A car accelerates uniformly from rest to 20 m s-1 in 8.0 s.
-(a) Calculate the acceleration. [2]
-(b) Calculate the distance travelled in this time. [3]
-"""
-
-
-def _marks_value(value):
-    """A cell from the marks table -> a whole number, or None if empty."""
-
-    if value is None or pd.isna(value):
-        return None
-
-    return int(value)
-
-
-def _show_preview(page_html):
-    """Show the paper inside the page, whatever Streamlit version this is.
-
-    Newer Streamlit has st.iframe. Older versions only have
-    components.html, which newer versions have deprecated.
-
-    The exporter escapes everything that was pasted, so the pasted text
-    cannot add scripts to this page.
-    """
-
+def _show_preview(page_html, height=800):
     if hasattr(st, "iframe"):
-        st.iframe(page_html, height=800)
+        st.iframe(page_html, height=height)
     else:
         import streamlit.components.v1 as components
+        components.html(page_html, height=height, scrolling=True)
 
-        components.html(page_html, height=800, scrolling=True)
+
+def _filename(subject, level, suffix):
+    slug = re.sub(
+        r"[^A-Za-z0-9]+",
+        "_",
+        subject,
+    ).strip("_").lower()
+
+    return f"{slug or 'ib'}_{level.lower()}_{suffix}.html"
 
 
-def _file_name(paper_name):
-    slug = re.sub(r"[^A-Za-z0-9]+", "_", paper_name).strip("_").lower()
-    return f"ib_{slug or 'paper'}.html"
+def _display_review(exam):
+    total_questions = 0
+    total_marked = 0
+
+    st.subheader("Classification review")
+
+    for paper in exam.get("papers", []):
+        questions = paper.get("questions", [])
+        markscheme = paper.get("markscheme_entries", [])
+
+        total_questions += len(questions)
+        total_marked += len(markscheme)
+
+        with st.expander(
+            f"{paper['name']} — {len(questions)} questions, "
+            f"{len(markscheme)} markscheme entries",
+            expanded=True,
+        ):
+            if paper.get("title"):
+                st.caption(paper["title"])
+
+            for index, question in enumerate(questions, start=1):
+                qid = question.get("id", str(index))
+                first_line = (
+                    question.get("question", "")
+                    .splitlines() or ["(No question text)"]
+                )[0]
+
+                marks = question.get("marks")
+                marks_text = f"{marks} marks" if marks else "Marks not specified"
+
+                st.markdown(
+                    f"**Question {qid}** · {marks_text}"
+                )
+                st.caption(first_line[:180])
+
+                matching = [
+                    entry for entry in markscheme
+                    if str(entry.get("question_id")) == str(qid)
+                ]
+
+                if matching:
+                    st.caption(
+                        f"Markscheme detected: {len(matching)} associated "
+                        f"entry/entries."
+                    )
+                else:
+                    st.caption(
+                        "No matching markscheme entry was identified."
+                    )
+
+            if not markscheme:
+                st.warning(
+                    "No markscheme text was detected for this paper."
+                )
+
+    st.success(
+        f"Detected {len(exam.get('papers', []))} papers, "
+        f"{total_questions} questions and "
+        f"{total_marked} markscheme entries."
+    )
 
 
 def render_formatter_page():
-
     st.title("📄 IB paper formatter")
 
     st.write(
-        "Paste your own questions and get a print-ready paper in IB style. "
-        "The AI only finds where each question starts and ends. "
-        "Your wording is copied exactly and is never rewritten."
+        "Paste your questions and markscheme together. The AI will "
+        "identify the papers, separate the questions from the markscheme, "
+        "and organise them into two documents."
     )
 
-    # ---------------------------------------------
-    # Paper details
-    # ---------------------------------------------
+    st.info(
+        "The AI only classifies and organises your text. It does not "
+        "solve questions or generate missing markscheme answers."
+    )
 
     left, right = st.columns(2)
 
     subject = left.text_input(
         "Subject",
-        value="Mathematics AA",
-        key="fmt_subject"
+        value="Chemistry",
+        key="fmt_subject",
     )
 
     level = right.radio(
         "Level",
         ["SL", "HL"],
         horizontal=True,
-        key="fmt_level"
+        key="fmt_level",
     )
 
-    left, right = st.columns(2)
-
-    paper_name = left.text_input(
-        "Paper name",
-        value="Paper 1",
-        key="fmt_paper_name"
-    )
-
-    minutes = right.number_input(
-        "Time allowed (minutes)",
-        min_value=5,
-        max_value=300,
-        value=60,
-        step=5,
-        key="fmt_minutes"
-    )
-
-    # ---------------------------------------------
-    # The questions
-    # ---------------------------------------------
-
-    text = st.text_area(
-        "Your questions",
-        height=320,
-        key="fmt_text",
+    pasted_text = st.text_area(
+        "Paste your questions and markscheme",
+        height=420,
+        key="fmt_pasted_text",
         placeholder=(
-            "Paste your questions here, for example:\n\n" + EXAMPLE
-        )
-    )
-
-    use_ai = st.checkbox(
-        "Use AI to find the questions",
-        value=True,
-        key="fmt_use_ai",
-        help=(
-            "Uses 1 request from your daily limit. Without it, the "
-            "questions are found from their numbers (1. 2. 3. or "
-            "Question 1, Question 2 ...)."
-        )
+            "Paste the complete text here.\n\n"
+            "You can put all questions first and the markscheme at the end, "
+            "or put markscheme sections between questions or papers.\n\n"
+            "Example:\n"
+            "Paper 1A\n"
+            "1. Question...\n"
+            "2. Question...\n\n"
+            "Paper 1B\n"
+            "1. Question...\n\n"
+            "Mark scheme: Paper 1A\n"
+            "1. Answer...\n"
+        ),
     )
 
     reflow = st.checkbox(
-        "My text was copied from a PDF (join lines that break mid-sentence)",
+        "My text was copied from a PDF (join lines broken in the middle "
+        "of sentences)",
         value=False,
-        key="fmt_reflow"
+        key="fmt_reflow",
     )
 
     if st.button(
-        "Format paper",
+        "Identify and format",
         type="primary",
         use_container_width=True,
-        key="fmt_go"
+        key="fmt_go",
     ):
-
         try:
-
-            with st.spinner("Formatting your paper..."):
-
-                result = format_paper(
-                    text,
-                    use_ai=use_ai,
-                    reflow=reflow
+            with st.spinner(
+                "Identifying papers, questions and markscheme sections..."
+            ):
+                result = format_pasted_exam(
+                    pasted_text,
+                    reflow=reflow,
                 )
 
-            run_id = st.session_state.get("fmt_runs", 0) + 1
-
-            st.session_state["fmt_runs"] = run_id
-            result["run_id"] = run_id
             st.session_state["fmt_result"] = result
 
         except ExamGenerationError as error:
-
             st.session_state.pop("fmt_result", None)
-
             st.error(str(error))
+
+        except Exception as error:
+            st.session_state.pop("fmt_result", None)
+            st.error(
+                "Something went wrong while formatting the text. "
+                "Please check your input and try again."
+            )
+            st.caption(str(error))
 
     result = st.session_state.get("fmt_result")
 
     if not result:
         return
 
-    # ---------------------------------------------
-    # The result
-    # ---------------------------------------------
-
     st.divider()
 
-    for warning in result["warnings"]:
+    for warning in result.get("warnings", []):
         st.warning(warning)
 
-    exam = copy.deepcopy(result["exam"])
-    paper = exam["papers"][0]
-    questions = paper["questions"]
+    if result.get("used_ai"):
+        st.success(
+            f"AI classification completed using {result.get('model') or 'the configured model'}."
+        )
+    else:
+        st.warning(
+            "Basic detection was used instead of AI classification. "
+            "Please check the results carefully."
+        )
 
-    how = (
-        f"found by the AI ({result['model']})"
-        if result["used_ai"]
-        else "found from the numbering in your text"
-    )
+    exam = result["exam"]
 
-    st.success(f"{len(questions)} questions {how}.")
+    _display_review(exam)
 
-    st.caption(
-        "Check the marks and change any that are wrong. Marks are only "
-        "taken from your text, never guessed. Multiple-choice questions "
-        "get 1 mark."
-    )
-
-    table = pd.DataFrame({
-        "Question": list(range(1, len(questions) + 1)),
-        "Marks": pd.to_numeric(
-            pd.Series([q["marks"] for q in questions]),
-            errors="coerce"
-        ),
-        "Starts with": [
-            q["question"].split("\n")[0][:70] for q in questions
-        ],
-    })
-
-    edited = st.data_editor(
-        table,
-        hide_index=True,
-        disabled=["Question", "Starts with"],
-        column_config={
-            "Marks": st.column_config.NumberColumn(
-                "Marks",
-                min_value=0,
-                max_value=100,
-                step=1,
-                format="%d"
-            )
-        },
-        key=f"fmt_marks_{result['run_id']}"
-    )
-
-    for question, value in zip(questions, edited["Marks"]):
-        question["marks"] = _marks_value(value)
-
-    total = sum(q["marks"] or 0 for q in questions)
-
-    if total:
-        st.caption(f"Total: {total} marks")
-
-    if result["left_out"]:
-
+    if result.get("left_out"):
         with st.expander(
-            f"Text that was not used ({len(result['left_out'])} lines)"
+            f"Text not classified ({len(result['left_out'])} lines)"
         ):
-
             st.caption(
-                "Headings, instructions and anything else that is not a "
-                "question. Make sure none of it belongs in a question."
+                "This may include headings, instructions, or text the AI "
+                "could not confidently classify. Check that no question "
+                "or markscheme content is missing."
             )
-
             st.code("\n".join(result["left_out"]), language=None)
-
-    # Paper name and time can be changed without formatting again.
-    paper["name"] = paper_name.strip() or "Paper 1"
-    paper["minutes"] = int(minutes)
 
     config = {
         "subject": subject.strip() or "Subject",
         "level": level,
     }
 
-    page_html = exam_to_ib_html(exam, config, include_markscheme=False)
+    question_html = formatter_questions_to_ib_html(
+        exam,
+        config,
+    )
+
+    markscheme_html = formatter_markscheme_to_ib_html(
+        exam,
+        config,
+    )
+
+    st.divider()
+    st.subheader("Your exports")
+
+    st.markdown("**1. Question paper**")
+    st.write(
+        "Contains all detected questions, grouped by paper. "
+        "Each paper starts on a new page with a small heading."
+    )
 
     st.download_button(
-        "Download IB-style paper (HTML)",
-        data=page_html,
-        file_name=_file_name(paper["name"]),
+        "Download question paper (HTML)",
+        data=question_html,
+        file_name=_filename(subject, level, "question_paper"),
         mime="text/html",
         use_container_width=True,
-        key="fmt_download"
+        key="fmt_questions_download",
+    )
+
+    st.markdown("**2. Markscheme**")
+    st.write(
+        "Contains only markscheme text that you supplied, grouped by "
+        "paper and question. Missing markscheme entries are not generated."
+    )
+
+    st.download_button(
+        "Download markscheme (HTML)",
+        data=markscheme_html,
+        file_name=_filename(subject, level, "markscheme"),
+        mime="text/html",
+        use_container_width=True,
+        key="fmt_markscheme_download",
     )
 
     st.caption(
-        "Open the downloaded file in your browser, wait until it says the "
-        "maths is rendered (it needs an internet connection), then click "
-        "Print / Save as PDF."
+        "These downloads are HTML documents designed for printing. "
+        "Open each file in a browser, wait for mathematical notation to "
+        "render, then choose Print → Save as PDF."
     )
 
-    with st.expander("Preview"):
-        _show_preview(page_html)
+    with st.expander("Preview question paper"):
+        _show_preview(question_html)
+
+    with st.expander("Preview markscheme"):
+        _show_preview(markscheme_html)
